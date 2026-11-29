@@ -1153,6 +1153,9 @@ func (s *Service) GetFileWithUsage(ctx context.Context, code, password, viewerIP
 	return fileCode, nil
 }
 
+// notifyDedupWindow 同一分享两次 owner 通知的最小间隔（去重窗口）。
+const notifyDedupWindow = 5 * time.Minute
+
 // RecordViewerAndNotify 记录取件人 + 给 owner 发通知。
 //   - viewerIP: 取件人 IP（由 handler 从可信解析 middleware.ClientIP(c) 注入）
 //   - viewerDetail: 额外通知内容
@@ -1173,15 +1176,20 @@ func (s *Service) RecordViewerAndNotify(ctx context.Context, code, viewerIP, vie
 	if fc.UserID == nil || s.notifySvc == nil {
 		return nil
 	}
-	// 通知去重：同 code 5 分钟内只通知一次
-	if fc.LastNotifiedAt != nil && time.Since(*fc.LastNotifiedAt) < 5*time.Minute {
+	// 通知去重：**原子认领** 5 分钟窗口（core#234②）。
+	// 旧实现是读-判-写三段（读 LastNotifiedAt → time.Since 判断 → 无条件写回）：
+	// 并发取件时各方都在任一方写入前完成读判 ⇒ 全部放行 ⇒ owner 收 N 条。
+	// 条件 UPDATE 在库里裁决：false=窗口已被占用（跳过）；true=本方获得发送权。
+	// 认领出错 ⇒ 窗口未被消耗，下次取件自动重试（宁漏一条旁路通知，不重复风暴）。
+	claimed, err := s.fileCodeRepo.ClaimNotifyWindow(ctx, fc.ID, notifyDedupWindow, time.Now())
+	if err != nil {
+		logger.CtxWarn(ctx, "claim notify window failed", "id", fc.ID, "err", err)
 		return nil
 	}
-	// 更新 LastNotifiedAt（先更新，避免并发重复通知）
-	now := time.Now()
-	if err := s.fileCodeRepo.UpdateColumns(ctx, fc.ID, map[string]interface{}{"last_notified_at": now}); err != nil {
-		logger.CtxWarn(ctx, "update last_notified_at failed", "id", fc.ID, "err", err)
+	if !claimed {
+		return nil
 	}
+	now := time.Now()
 
 	title := "您的分享已被取件"
 	if IsTextShare(fc) {

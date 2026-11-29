@@ -61,7 +61,12 @@ func TestGenerateCode_1000Uniqueness(t *testing.T) {
 	_ = ctx
 }
 
-// TestGenerateCode_Concurrent 并发生成不冲突（SETNX 保证）
+// TestGenerateCode_Concurrent 同分享并发铸造收敛到单一真相（core#234①）。
+//
+// 旧契约钉的是「50 方各拿互不相同的码」——那正是登记缺陷①的幽灵码工厂：
+// DB 真相源只留最后一个，其余 49 个交付出去的码在 pickup_code 列里不存在
+// （KV/响应 vs DB 不一致）。SetPickupCode 加 CAS 后的新契约：
+// 恰一方铸成、其余幂等收敛到同一码 ⇒ 全员成功且返回值全等。
 func TestGenerateCode_Concurrent(t *testing.T) {
 	svc, _, _ := newTestService(t)
 	ctx := context.Background()
@@ -70,23 +75,39 @@ func TestGenerateCode_Concurrent(t *testing.T) {
 
 	var wg sync.WaitGroup
 	codes := make(chan string, 50)
+	errs := make(chan error, 50)
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			c, err := svc.GenerateCode(ctx, CodeMeta{ShareCode: "SHARE_C"}, exp)
-			if err == nil {
-				codes <- c
+			if err != nil {
+				errs <- err
+				return
 			}
+			codes <- c
 		}()
 	}
 	wg.Wait()
 	close(codes)
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err, "并发方不得报错（落败方应幂等收敛，而非撞 CAS 伪故障）")
+	}
+	require.Len(t, codes, 50, "全员成功")
 
 	seen := map[string]bool{}
 	for c := range codes {
-		assert.False(t, seen[c], "并发冲突: %s", c)
 		seen[c] = true
+	}
+	require.Len(t, seen, 1, "同分享并发必须收敛到同一个码（多码=幽灵码）")
+
+	fc, err := svc.fileCodeRepo.GetByCode(ctx, "SHARE_C")
+	require.NoError(t, err)
+	require.NotNil(t, fc.PickupCode)
+	for c := range seen {
+		assert.Equal(t, c, *fc.PickupCode, "DB 真相源必须等于全员收敛到的码")
 	}
 }
 
