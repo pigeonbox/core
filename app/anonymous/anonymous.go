@@ -179,6 +179,17 @@ func (s *Service) GenerateCode(ctx context.Context, meta CodeMeta, expireAt time
 			return "", err
 		}
 		if !set {
+			// CAS 未中（core#234①）：行已有取件码 ⇒ 大概率是**同分享并发铸造**
+			// 被对方抢先（或顺序重试撞上已铸成的行）⇒ 幂等收敛到既有码直接返回。
+			// 为什么不能只 continue 换码重试：行已非 NULL，重铸必继续撞 CAS，
+			// 10 轮后整个铸造报错——而对方交付的码完全可用，报错是伪故障。
+			// 为什么收敛路径**不写 KV**：KV 归铸胜方所有；此处再 Set NX 同键，
+			// 若胜方已写会拿到 redis.Nil 被误判成撞码 ⇒ 回滚掉胜方刚落的码。
+			if fc, gerr := s.fileCodeRepo.GetByCode(ctx, meta.ShareCode); gerr == nil && fc != nil &&
+				fc.PickupCode != nil && *fc.PickupCode != "" {
+				return *fc.PickupCode, nil
+			}
+			// 行不存在或本方预检被拒（真撞码）⇒ 换码重试
 			continue
 		}
 		// KV 映射是加速缓存：永久分享（零值 expireAt，无 TTL 可言）或 rdb 缺席时
