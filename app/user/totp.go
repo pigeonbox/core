@@ -34,7 +34,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 )
 
 // TotpRequiredError 账号已开启二验但本次登录未提供验证码。

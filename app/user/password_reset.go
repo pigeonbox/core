@@ -37,7 +37,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/oekit/concurrency/async"
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/pkg/encoding"
 )
 

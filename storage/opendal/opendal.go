@@ -35,7 +35,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 )
 
 // Scheme 存储方案（OpenDAL 命名约定）

@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/outbound"

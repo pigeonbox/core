@@ -11,7 +11,7 @@ import (
 	// (async 已不在本文件使用：记取件人改由交付前的计次点触发，见 chargePickup)
 	"github.com/oekit/concurrency/retry"
 	"github.com/oekit/gormx"
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 	"github.com/pigeonbox/contracts/errcode"
 	sharemodel "github.com/pigeonbox/contracts/gen/share"
 	"github.com/pigeonbox/core/app/moderation"
