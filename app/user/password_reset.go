@@ -36,8 +36,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
-	"github.com/oekit/concurrency/async"
 	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/concurrency/async"
 	"github.com/oekit/pkg/encoding"
 )
 
