@@ -66,7 +66,11 @@ func TestMemoryMode_EndToEnd(t *testing.T) {
 	assert.ErrorIs(t, err, ErrCodeNotFound)
 }
 
-// TestMemoryMode_GenerateCode_Concurrent 内存模式 NX 并发生成不冲突。
+// TestMemoryMode_GenerateCode_Concurrent 内存模式同分享并发铸造收敛到单一真相
+// （core#234①，契约同 TestGenerateCode_Concurrent）。
+//
+// 旧断言「50 方各拿不同码」钉的是幽灵码行为（DB 只留最后一个）。新契约：
+// 全员成功且返回同一个码——CAS 裁决 + 落败方幂等收敛，内存模式（无 KV）同语义。
 func TestMemoryMode_GenerateCode_Concurrent(t *testing.T) {
 	svc := newMemoryTestService(t)
 	ctx := context.Background()
@@ -79,25 +83,33 @@ func TestMemoryMode_GenerateCode_Concurrent(t *testing.T) {
 
 	var wg sync.WaitGroup
 	codes := make(chan string, 50)
+	errs := make(chan error, 50)
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			c, err := svc.GenerateCode(ctx, CodeMeta{ShareCode: "SHARE_C"}, exp)
-			if err == nil {
-				codes <- c
+			if err != nil {
+				errs <- err
+				return
 			}
+			codes <- c
 		}()
 	}
 	wg.Wait()
 	close(codes)
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err, "并发方不得报错（落败方应幂等收敛）")
+	}
+	require.Len(t, codes, 50, "全员成功")
 
 	seen := map[string]bool{}
 	for c := range codes {
-		assert.False(t, seen[c], "重复码: %s", c)
 		seen[c] = true
 	}
-	assert.Len(t, seen, 50)
+	assert.Len(t, seen, 1, "同分享并发必须收敛到同一个码（多码=幽灵码）")
 }
 
 // TestMemoryMode_TextShareViaShareCode 文本分享无取件码，凭 8 位分享码回源 DB 取件。

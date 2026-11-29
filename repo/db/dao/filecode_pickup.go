@@ -3,6 +3,7 @@ package dao
 
 import (
 	"context"
+	"time"
 
 	"github.com/pigeonbox/core/repo/db/model"
 	"gorm.io/gorm"
@@ -82,14 +83,41 @@ func (r *FileCodeRepository) CheckCodeExistsFolded(ctx context.Context, code str
 // purge 前**仍占码**（旧注释「软删行天然不参与、回收站分享的码可被新分享重新
 // 生成」与唯一索引语义相悖，从未成立——预检放行后 UpdateColumn 一样撞索引）。
 // 预检改为与索引同域（CheckPickupCodeExists 含软删行），撞码统一走换码重试。
+//
+// core#234 登记缺陷①（CAS）：更新必须**条件化**（`pickup_code IS NULL`）。
+// 旧实现是无条件覆盖——并发铸造同一分享时两个调用方都过预检、都 UPDATE 成功、
+// 后写覆盖先写 ⇒ 两方都拿到 set=true，先写方交付的码在 DB 里已不存在 ⇒ 幽灵码
+// （KV/响应该码 vs DB 真相源不一致）。条件 UPDATE 让库里原子裁决胜负：
+// 恰好一方 RowsAffected>0，其余拿 false 由调用方幂等收敛到既有码。
 func (r *FileCodeRepository) SetPickupCode(ctx context.Context, code, pickupCode string) (bool, error) {
 	taken, err := r.CheckPickupCodeExists(ctx, pickupCode)
 	if err != nil || taken {
 		return false, err
 	}
 	res := r.db().WithContext(ctx).Model(&model.FileCode{}).
-		Where("code = ?", code).
+		Where("code = ? AND pickup_code IS NULL", code).
 		UpdateColumn("pickup_code", pickupCode)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// ClaimNotifyWindow 原子认领 owner 通知去重窗口（core#234 登记缺陷②）。
+//
+// 旧实现是读-判-写三段（GetByCode 读 LastNotifiedAt → time.Since 判断 →
+// 无条件 UpdateColumns）：并发取件时所有 goroutine 都在任一方写入**之前**
+// 完成读判 ⇒ 全部放行 ⇒ owner 在风暴下收到 N 条重复通知（「先更新」的
+// 排序注释救不了跨 goroutine 的判断竞态）。
+//
+// 条件 UPDATE（`last_notified_at IS NULL OR < 窗口外`）在库里原子裁决：
+// 返回 true=本方抢到窗口（调用方应发通知）；false=窗口已被占用（跳过发送）。
+// 认领失败（err）时**不消耗窗口**（UPDATE 未生效）⇒ 下次取件自动重试——
+// 瞬时 DB 错误最多漏一次旁路通知，不会造成重复风暴。
+func (r *FileCodeRepository) ClaimNotifyWindow(ctx context.Context, id uint, window time.Duration, now time.Time) (bool, error) {
+	res := r.db().WithContext(ctx).Model(&model.FileCode{}).
+		Where("id = ? AND (last_notified_at IS NULL OR last_notified_at < ?)", id, now.Add(-window)).
+		UpdateColumn("last_notified_at", now)
 	if res.Error != nil {
 		return false, res.Error
 	}
