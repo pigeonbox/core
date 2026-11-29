@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 	"github.com/skip2/go-qrcode"
 )
 

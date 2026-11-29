@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/gormx"
-	"github.com/oekit/kitx/uidgen"
 	"github.com/pigeonbox/contracts/errcode"
 	usermodel "github.com/pigeonbox/contracts/gen/user"
 	"github.com/pigeonbox/core/conf"

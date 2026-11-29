@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/singleflight"
-	"github.com/oekit/kitx/uidgen"
 	"github.com/pigeonbox/contracts/errcode"
 	"github.com/pigeonbox/core/conf"
 	pkgerrors "github.com/pigeonbox/core/pkg/errors"

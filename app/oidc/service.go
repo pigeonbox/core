@@ -23,8 +23,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/gormx"
-	"github.com/oekit/kitx/uidgen"
 	"github.com/oekit/pkg/cache"
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/secretx"
