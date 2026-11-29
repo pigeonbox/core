@@ -25,7 +25,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oekit/kitx/uidgen"
+	"github.com/oekit/authx/uidgen"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
