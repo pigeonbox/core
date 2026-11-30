@@ -316,12 +316,20 @@ func (j *Janitor) CleanupStaleUploads(ctx context.Context, maxAge time.Duration)
 // 本地后端不适用（ReconcileOrphans 磁盘对账已覆盖）。
 // 评审 D03 起扫描面从 basename up_ 前缀扩到 uploads/ 前缀全量（方法名保留）。
 func (j *Janitor) CleanRemotePresignOrphans(ctx context.Context, olderThan time.Duration) (int, error) {
-	keys, err := j.ScanRemotePresignOrphans(ctx, olderThan)
+	keys, referenced, err := j.scanRemotePresignOrphans(ctx, olderThan)
 	if err != nil {
 		return 0, err
 	}
 	removed := 0
 	for _, key := range keys {
+		// 删除前二次确认（设计稿 §3.6 fail-safe 硬闸）：删除用的 key 必须与
+		// 扫描判定同源；命中引用集 ⇒ 跳过——**宁可漏删，不可误删**。
+		// 扫描阶段已按同一引用集过滤过一遍，这里是防「口径回归」的独立防线：
+		// 将来任何人改扫描侧判定而漏改删除侧时，本闸仍能兜住活对象。
+		if referenced[strings.TrimSuffix(key, "/")] {
+			logger.CtxWarn(ctx, "remote orphan delete skipped: key now referenced", "key", key)
+			continue
+		}
 		if err := j.svc.DeleteFile(ctx, key); err != nil {
 			logger.CtxWarn(ctx, "remote presign orphan delete failed", "key", key, "err", err)
 			continue
@@ -351,22 +359,29 @@ func (j *Janitor) CountRemotePresignOrphans(ctx context.Context, olderThan time.
 // 方法名保留：bootstrap/tasks.go 与 admin storage insights 调用方依赖，且在途
 // a3 分支同名冲突面最小化。
 func (j *Janitor) ScanRemotePresignOrphans(ctx context.Context, olderThan time.Duration) ([]string, error) {
+	keys, _, err := j.scanRemotePresignOrphans(ctx, olderThan)
+	return keys, err
+}
+
+// scanRemotePresignOrphans 扫描实现（返回引用集供删除侧二次确认，见
+// CleanRemotePresignOrphans 的 fail-safe 硬闸）。公开签名保持不变。
+func (j *Janitor) scanRemotePresignOrphans(ctx context.Context, olderThan time.Duration) ([]string, map[string]bool, error) {
 	if j.svc == nil {
-		return nil, fmt.Errorf("存储实例未就绪")
+		return nil, nil, fmt.Errorf("存储实例未就绪")
 	}
 	if j.svc.EffectiveType() == storage.StorageTypeLocal {
-		return nil, nil // 本地由 ReconcileOrphans 覆盖
+		return nil, nil, nil // 本地由 ReconcileOrphans 覆盖
 	}
 	lister, ok := j.svc.(interface {
 		ListRemoteObjects(ctx context.Context, prefix string) ([]storage.RemoteObjectInfo, error)
 	})
 	if !ok {
-		return nil, fmt.Errorf("存储实例不支持远端列举")
+		return nil, nil, fmt.Errorf("存储实例不支持远端列举")
 	}
 
 	objs, err := lister.ListRemoteObjects(ctx, "uploads/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// 引用集：file_codes.file_path + **file_code_files.file_path**（均含软删行
@@ -375,24 +390,28 @@ func (j *Janitor) ScanRemotePresignOrphans(ctx context.Context, olderThan time.D
 	// （只存在于子表）被当孤儿**删掉** ⇒ 仍在被引用的活对象数据丢失。
 	// 评审 D03 起扫描面放开到 uploads/ 全量 ⇒ 判定孤儿的唯一口径就是本引用集
 	//（含软删行）+ 宽限期两道闸，误删风险与原 up_ 过滤同级。
+	//
+	// 口径（设计稿 §3.5）：远端 key 恒 "/" 分隔 ⇒ 用 path.Clean（不是
+	// filepath.Clean）——Linux 上两者等价，Windows 上 filepath.Clean 会把
+	// "/" 折成 "\\" ⇒ 与远端 key 永远对不上（跨平台误删面）。
 	referenced := make(map[string]bool)
 	rows, err := j.fileCodeRepo.ListAllIncludingDeleted(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, r := range rows {
 		if p := r.GetFilePath(); p != "" {
-			referenced[filepath.ToSlash(filepath.Clean(p))] = true
+			referenced[path.Clean(filepath.ToSlash(p))] = true
 		}
 	}
 	// 子表路径（多文件分享的非首文件只在这里）
 	childPaths, cerr := j.fileFileRepo.ListAllPathsIncludingDeleted(ctx)
 	if cerr != nil {
-		return nil, cerr
+		return nil, nil, cerr
 	}
 	for _, p := range childPaths {
 		if p != "" {
-			referenced[filepath.ToSlash(filepath.Clean(p))] = true
+			referenced[path.Clean(filepath.ToSlash(p))] = true
 		}
 	}
 
@@ -413,7 +432,7 @@ func (j *Janitor) ScanRemotePresignOrphans(ctx context.Context, olderThan time.D
 		}
 		orphanKeys = append(orphanKeys, o.Key)
 	}
-	return orphanKeys, nil
+	return orphanKeys, referenced, nil
 }
 
 // CleanupPreviewCache 预览缩略图缓存对账（core#117）。返回 (清理文件数, 清理孤儿行数, error)。

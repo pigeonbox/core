@@ -468,7 +468,14 @@ func (op *Operator) RemoveAll(ctx context.Context, path string) error {
 	return op.driver.RemoveAll(ctx, op.key(path))
 }
 
-// List 列出目录下的所有条目（驱动未实现时返回错误）
+// List 列出目录下的**全部后代**条目（驱动未实现时返回错误）。
+//
+// 远端分支走共享递归器（recursive.go，设计稿 2026-11-29-remote-orphan-recursive-list）：
+// 驱动只提供**单层原语**（不变量1），下钻与 key 拼接在 recursiveList（不变量2），
+// 产出恒为完整相对路径（不变量3）⇒ 与 janitor 引用集逐字对齐。
+// 此前只调一次驱动 List ⇒ 扫 uploads/ 只见首层目录项、Key 还是裸名
+// （矩阵稿 §5 ②⑤：孤儿扫不到 + 删错对象）。
+// FS 分支保持单层 ReadDir 不变（本地对账走 ReconcileOrphans，不经此路径）。
 func (op *Operator) List(ctx context.Context, path string) ([]*Metadata, error) {
 	if op.scheme == SchemeFS {
 		fullPath, err := op.resolvePath(path)
@@ -496,7 +503,9 @@ func (op *Operator) List(ctx context.Context, path string) ([]*Metadata, error) 
 		return result, nil
 	}
 	if l, ok := op.driver.(lister); ok {
-		return l.List(ctx, op.key(path))
+		return recursiveList(ctx, func(ctx context.Context, key string) ([]*Metadata, error) {
+			return l.List(ctx, op.key(key))
+		}, path)
 	}
 	return nil, errors.New("list not implemented for scheme: " + string(op.scheme))
 }
