@@ -110,11 +110,18 @@ func TestRecursiveList_KeyContractAcrossDriverShapes(t *testing.T) {
 // TestRecursiveList_DepthLimit 深度上限负对照：病态深树必须**报错**，
 // 不静默返回半截结果（截断 = 比不清理更危险，设计稿 §3.2）。
 func TestRecursiveList_DepthLimit(t *testing.T) {
-	// 造一条超过 maxListDepth 的单链目录（map 键 = **全路径**——walk 下钻时
-	// 传给 listOne 的 key 是累积路径 d0/d1/...，不是裸段名）。
+	// 造一条**固定 40 层**的单链目录（map 键 = 全路径——walk 下钻时传给
+	// listOne 的 key 是累积路径 d0/d1/...，不是裸段名）。
+	//
+	// ⚠️ 深度必须是**与 maxListDepth 解耦的绝对值**（深度测试 M4 实录）：
+	// 原来用 maxListDepth+3 构造 ⇒ 上限被改小时夹具跟着缩，永远"超限"
+	// ⇒ 变异（16→1）下本测试恒绿 = 门禁对「上限被调小」失明。
+	// 固定 40 层：对任何 ≤39 的上限都超限；若有人把上限抬到 ≥40，
+	// 本测试转红逼其重新审视（上限是防病态后端的硬闸，不许静默放大）。
 	deep := map[string][]*Metadata{}
 	key := "d0"
-	for i := 1; i <= maxListDepth+3; i++ {
+	const fixtureDepth = 40
+	for i := 1; i <= fixtureDepth; i++ {
 		next := fmt.Sprintf("%s/d%d", key, i)
 		deep[key] = []*Metadata{{Path: fmt.Sprintf("d%d", i), IsDir: true}}
 		key = next

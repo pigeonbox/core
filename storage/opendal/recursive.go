@@ -36,7 +36,11 @@ const (
 // 再 TrimSuffix 去尾 "/"（目录形态）。与 janitor 引用集构造
 // （path.Clean(filepath.ToSlash(p))）同一口径 ⇒ 引用集比对逐字成立。
 func normalizeRemoteKey(prefix, name string) string {
-	return strings.TrimSuffix(path.Join(prefix, name), "/")
+	// TrimPrefix "/"：设计稿 §3.4 称「path.Join 已保证无前导 /」——**实测不成立**
+	//（path.Join("/uploads/", "x") = "/uploads/x"，前导斜杠保留）⇒ 与引用集
+	//（恒无前导 /）错位 ⇒ 活对象被判孤儿。Operator.List 是公开 API，入参不设限，
+	// 归一器必须自洁。
+	return strings.TrimSuffix(strings.TrimPrefix(path.Join(prefix, name), "/"), "/")
 }
 
 // listOneFunc 单层列举原语（各驱动 List 的现状语义，见不变量1）。
@@ -48,6 +52,12 @@ type listOneFunc func(ctx context.Context, key string) ([]*Metadata, error)
 // 错误语义（设计稿 §6）：列举报错**向上抛**，不静默返回空集——空集会让
 // janitor 以为"扫过了、没孤儿"，那正是本次缺陷的失败形态。
 func recursiveList(ctx context.Context, listOne listOneFunc, prefix string) ([]*Metadata, error) {
+	// 入参归一：全程在「无前导 /」的空间里走（不依赖调用方先剥斜杠——深度测试
+	// 实录：入参带前导 / 时 listOne 收到的 key 与表键错位 ⇒ 空结果）。
+	prefix = strings.TrimPrefix(prefix, "/")
+	// 逃逸守卫基准：顶层前缀目录形态（"uploads/" → "uploads"；"" → ""，
+	// 根列举时守卫只做空键拦截——根之下一切都合法）。
+	scanRoot := strings.TrimSuffix(prefix, "/")
 	var out []*Metadata
 	var walk func(key string, depth int) error
 	walk = func(key string, depth int) error {
@@ -63,6 +73,18 @@ func recursiveList(ctx context.Context, listOne listOneFunc, prefix string) ([]*
 				continue // 空名防御（janitor 同款判据）
 			}
 			full := normalizeRemoteKey(key, c.Path)
+			// 逃逸守卫（深度测试 F1，2026-12-01）：病态/恶意后端的子项名含 ".."
+			// 段时，path.Join+Clean 会把结果**弹出被扫描前缀**（uploads/ +
+			// "../../x" → "x"）⇒ 逃逸键进孤儿集 = 前缀外对象被删（与根因 B
+			// 同类的数据丢失面）。宁可漏删，不可误删：跳过不下钻。
+			if full == "" || full == "." {
+				continue
+			}
+			if scanRoot != "" {
+				if full != scanRoot && !strings.HasPrefix(full, scanRoot+"/") {
+					continue // 前缀逃逸：拒绝产出
+				}
+			}
 			if c.IsDir {
 				// 目录项不产出，只下钻（下钻结果的 Path 由下一层拼成完整路径）。
 				if err := walk(full, depth+1); err != nil {

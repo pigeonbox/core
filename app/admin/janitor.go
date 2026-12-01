@@ -91,7 +91,7 @@ func (j *Janitor) ReconcileOrphans(ctx context.Context) (int, int, error) {
 	referenced := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if p := r.GetFilePath(); p != "" {
-			referenced[filepath.ToSlash(filepath.Clean(p))] = true
+			referenced[strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "/")] = true
 		}
 	}
 	// 子表路径（2026-10-12 修复）：多文件分享的非首文件只存在于 file_code_files，
@@ -101,7 +101,7 @@ func (j *Janitor) ReconcileOrphans(ctx context.Context) (int, int, error) {
 		return 0, 0, cerr
 	}
 	for _, p := range childPaths {
-		referenced[filepath.ToSlash(filepath.Clean(p))] = true
+		referenced[strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "/")] = true
 	}
 
 	// 2. 收集分片会话集合
@@ -401,7 +401,9 @@ func (j *Janitor) scanRemotePresignOrphans(ctx context.Context, olderThan time.D
 	}
 	for _, r := range rows {
 		if p := r.GetFilePath(); p != "" {
-			referenced[path.Clean(filepath.ToSlash(p))] = true
+			// TrimPrefix "/"（深度测试 F5）：DB 前导斜杠形态与远端 key 永不匹配
+			// ⇒ 活对象被判孤儿误删；两侧同口径。
+			referenced[strings.TrimPrefix(path.Clean(filepath.ToSlash(p)), "/")] = true
 		}
 	}
 	// 子表路径（多文件分享的非首文件只在这里）
@@ -411,7 +413,9 @@ func (j *Janitor) scanRemotePresignOrphans(ctx context.Context, olderThan time.D
 	}
 	for _, p := range childPaths {
 		if p != "" {
-			referenced[path.Clean(filepath.ToSlash(p))] = true
+			// TrimPrefix "/"（深度测试 F5）：DB 前导斜杠形态与远端 key 永不匹配
+			// ⇒ 活对象被判孤儿误删；两侧同口径。
+			referenced[strings.TrimPrefix(path.Clean(filepath.ToSlash(p)), "/")] = true
 		}
 	}
 
