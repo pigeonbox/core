@@ -21,7 +21,6 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
-	"path"
 	"strings"
 	"testing"
 	"time"
@@ -123,14 +122,15 @@ func exerciseRemoteStorageLifecycle(t *testing.T, svc *StorageService, prefix st
 		"前缀列表应包含 merged.bin，实际 %v", remoteKeys(objs))
 }
 
-// hasRemoteKey 判断列表结果里是否含某个 key。
+// hasRemoteKey 判断列表结果里是否含某个 key——**必须**命中完整相对路径形态。
 //
-// 兼容两种驱动口径：S3 驱动返回「相对 prefix 的路径」，WebDAV 驱动返回
-// 「目录项名」（fi.Name()）——两种都算命中（未来任一驱动改成返回全路径也仍命中）。
+// 设计稿 2026-11-29-remote-orphan-recursive-list-design §4.3（修假绿）：
+// 旧实现兼容三种口径（完整路径 / 裸名 / 后缀命中）⇒ 正好把「Key 口径不一致」
+// 这个缺陷本身当成了合法形态 ⇒ 真后端集成用例也判绿（桩式假绿的成因）。
+// 收紧为逐字相等后：任何驱动的口径漂移 ⇒ 本断言直接红。
 func hasRemoteKey(objs []RemoteObjectInfo, key string) bool {
-	base := path.Base(key)
 	for _, o := range objs {
-		if o.Key == key || o.Key == base || strings.HasSuffix(o.Key, "/"+base) {
+		if o.Key == key {
 			return true
 		}
 	}
