@@ -85,12 +85,14 @@ func TestLiveHDFS(t *testing.T) {
 		t.Fatalf("List 缺失目录应为空，实际 %d 条", len(ents))
 	}
 
-	// 列举真实对象（List 的 Path 语义 = 相对所列目录的名字，与 S3 一致）
+	// 列举真实对象（List 的 Path 语义 = **相对存储根的完整相对路径**——
+	// 设计稿 2026-11-29-remote-orphan-recursive-list 不变量3；旧断言的
+	//「相对所列目录名字」口径正是 Key 口径缺陷（矩阵稿§5 ⑤）的成因，随递归化修订）
 	ents, err = op.List(ctx, "dir-a")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(ents) != 1 || ents[0].Path != "file1.txt" {
+	if len(ents) != 1 || ents[0].Path != "dir-a/file1.txt" {
 		t.Fatalf("List 结果不符：%+v", ents)
 	}
 

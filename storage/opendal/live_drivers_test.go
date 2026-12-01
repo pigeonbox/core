@@ -47,9 +47,10 @@ func liveExercise(t *testing.T, op *Operator) {
 		t.Fatal("Stat missing 应报错")
 	}
 
-	// List
+	// List（Path = 相对存储根的完整相对路径，设计稿不变量3；旧断言的
+	//「相对所列目录」口径随递归化修订）
 	entries, err := op.List(ctx, "live/dir-a")
-	if err != nil || len(entries) != 1 || entries[0].Path != "file1.txt" {
+	if err != nil || len(entries) != 1 || entries[0].Path != "live/dir-a/file1.txt" {
 		t.Fatalf("List: %v %+v", err, entries)
 	}
 
