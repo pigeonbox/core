@@ -233,17 +233,25 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	if port == 0 {
 		port = 12345
 	}
-	// 上传 body 上限（应用层强制，覆盖 Hertz 默认无限制）：
-	// max(upload.upload_size, upload.max_file_size)，判定收口 pkg/gate.HTTPBodyLimit
-	//（core#173 第六片 Resource Policy）。配置了 max_file_size（整文件上限，presign
-	// 中转同样过 HTTP 层）时取较大值——修复：local/webdav 下 ≥100MB 走 presign 中转
-	// 被全局 10MB 拦成 413，大文件上传链路整条不通（前端 ≥100MB 只走 presign 且无
-	// chunk 回退）。不变量：nginx PB_MAX_BODY_SIZE ≥ 本值 ≥ upload.max_file_size。
+	// 上传 body 上限（⚠️ 语义修正 core#244，2026-12-02 lab 实测）：
+	// WithMaxRequestBodySize 在 WithStreamBody(true) 下**不产生 413**——hertz
+	// ContinueReadBodyStream 对 errBodyTooLarge 是「转流式继续、返回 nil」，该
+	// 选项退化为初始缓冲阈值（再被 maxContentLengthInStream=8KB 压住）。实测
+	// 11MB/100MB 直传全 200、90MB JSON 未认证 POST 把 512Mi pod 打成 OOMKill。
+	// ⇒ 真正的强制点是全局中间件 bodyLimit()（本包 bodylimit.go，限流之后注册，按
+	// Content-Length 分级预判，超限 413 且 body 零读入）。这里保留选项只为
+	// 非流式回退路径的缓冲语义与历史口径（gate.HTTPBodyLimit 的资源守卫对账），
+	// 不再宣称「应用层强制」。不变量：nginx PB_MAX_BODY_SIZE ≥ 各级限值。
 	h := server.New(
 		server.WithHostPorts(fmt.Sprintf("%s:%d", config.Server.Host, port)),
 		server.WithMaxRequestBodySize(int(gate.HTTPBodyLimit())),
 		// 请求体流式透传：presign 中转（upload-direct）按流落盘，大文件不整体进内存
 		server.WithStreamBody(true),
+		// 与 StreamBody 成对（hertz WithStreamBody 文档点名的搭配）：否则 multipart
+		// 在分发**之前**就被全量解析进内存/临时文件，BodyLimit 的 CL 预判对
+		// multipart 面失效（解析先于中间件）。开启后 multipart 延迟到 handler
+		// 按需解析——此时 BodyLimit 已放行/拒绝完毕。
+		server.WithDisablePreParseMultipartForm(true),
 	)
 
 	// 可观测性：初始化 Prometheus 指标（在注册中间件前完成）
@@ -334,6 +342,12 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 			rl.GlobalMiddleware()(ctx, c)
 		}
 	})
+
+	// 单请求体上限（core#244）：按 Content-Length 分级预判，超限 413 且 body
+	// 零读入（JSON 面 BodyE 全量拷贝的 OOM 面在此收口）。放在限流之后：超限
+	// 请求同样消耗限流桶，防「廉价 413 洪水」绕过 QPS 约束。分级表与豁免面见
+	// bootstrap/bodylimit.go 文件头。
+	h.Use(bodyLimit())
 
 	// /version 版本信息不再公开：版本号/commit 是 CVE 匹配的定位器，
 	// 前端零消费、探针不走它（健康探针用 /ping /live /ready），收归管理员。

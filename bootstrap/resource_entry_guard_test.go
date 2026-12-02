@@ -129,6 +129,10 @@ var resourceSites = map[string][]resourceMarker{
 	"bootstrap/bootstrap.go": {
 		{Sub: "gate.HTTPBodyLimit(", Min: 1},
 	},
+	"bootstrap/bodylimit.go": {
+		{Sub: "gate.MaxRequestSize(", Min: 1},
+		{Sub: "gate.MaxFileSize(", Min: 1},
+	},
 	"bootstrap/tasks.go": {
 		{Sub: "func startBGLoop(", Min: 1},
 		{Sub: "gate.CheckTaskBudget(", Min: 1},
