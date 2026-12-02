@@ -104,6 +104,13 @@ const defaultHTTPBodyLimit int64 = 10 * 1024 * 1024
 // 只按 upload_size 设限会把 local/webdav 下 ≥100MB 的直传链路整条拦成 413
 // （历史修复见 bootstrap 起服处注释）。
 //
+// ⚠️ 强制点（core#244 语义修正，2026-12-02）：本值传给 hertz
+// WithMaxRequestBodySize 后，在 WithStreamBody(true) 下**并不产生 413**
+// （hertz ContinueReadBodyStream 吞掉 errBodyTooLarge 转流式）——真正强制
+// 的是全局中间件 bootstrap.bodyLimit()（按路由分级预判，presign/分片面
+// 用 max_file_size/MaxChunkBytes，JSON 面用 upload_size）。本函数保留为
+// 起服选项与不变量对账口径。
+//
 // 不变量（AGENTS 硬规则，对端是 nginx 的 PB_MAX_BODY_SIZE）：
 //   - nginx PB_MAX_BODY_SIZE ≥ 服务端这个值（物理防线 ≥ 业务上限）；
 //   - 服务端 max_file_size ≤ 本值（单文件永远发得出去）；

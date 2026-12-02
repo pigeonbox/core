@@ -95,6 +95,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("deployment.mode", conf.DeployModeStandalone)
 	// 安全默认（安全加固项，未配置时全开）：
 	v.SetDefault("upload.enable_magic_check", true)
+	// 整文件上限（core#245，出厂 1GB 对齐 storage.max_size 出厂值）：分片/
+	// 预签名/匿名登记通道 CheckFileSize 的闸。此前无 SetDefault ⇒ 出厂 0=不限，
+	// init/Complete 双双放行任意大小（lab 实测 declared 2GB 也过），磁盘可被
+	// 单文件灌满。0=不限 语义保留——仅**显式配置** 0 时生效（SetDefault 只补
+	// 缺省键，DB/yaml/env 显式值优先）。不变量：nginx PB_MAX_BODY_SIZE ≥
+	// max(upload_size, 本值)（分级见 bootstrap/bodylimit.go）。
+	v.SetDefault("upload.max_file_size", int64(1)<<30)
 	// 分享传输默认值（transfer 段；与管理台 app/config.defaultConfig 的展示默认一致）：
 	// max_count = 单分享可取件次数上限（0=不限），expire_default = 未指定过期时的默认天数
 	v.SetDefault("transfer.max_count", 100)
@@ -188,8 +195,9 @@ var envBindings = map[string][]string{
 	"user.jwt_secret":              {"PB_JWT_SECRET", "JWT_SECRET"},
 	"user.allow_user_registration": {"PB_USER_ALLOW_REGISTRATION"},
 	// upload
-	"upload.open_upload": {"PB_OPEN_UPLOAD", "OPEN_UPLOAD"},
-	"upload.upload_size": {"PB_UPLOAD_SIZE", "UPLOAD_SIZE"},
+	"upload.open_upload":   {"PB_OPEN_UPLOAD", "OPEN_UPLOAD"},
+	"upload.upload_size":   {"PB_UPLOAD_SIZE", "UPLOAD_SIZE"},
+	"upload.max_file_size": {"PB_UPLOAD_MAX_FILE_SIZE"},
 	// storage
 	"storage.type":         {"PB_STORAGE_TYPE"},
 	"storage.storage_path": {"PB_STORAGE_PATH"},
