@@ -465,6 +465,11 @@ type ServerConfig struct {
 	Port    int    `mapstructure:"port"`
 	Mode    string `mapstructure:"mode"`     // debug, release, test
 	BaseURL string `mapstructure:"base_url"` // 对外可访问的基础 URL（用于生成分享链接等）
+	// BasePath 部署前缀（二级路径部署，如 /filecodebox）。非空时本进程注册的
+	// 全部路由、静态资源与 SPA 回退都挂在该前缀下；健康探针保持根路径
+	// （K8s/监控抓取不跟前缀，见 bootstrap NoRoute 的根探针别名）。
+	// 空 = 根路径部署（默认，行为不变）。仅启动期生效，改后需重启。
+	BasePath string `mapstructure:"base_path"`
 }
 
 // DatabaseConfig 数据库配置
@@ -506,6 +511,56 @@ func (c *ServerConfig) PublicBaseURL(fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// NormalizedBasePath 返回规范化后的部署前缀（无尾斜杠；根路径部署为空串）。
+// 非法值在 InitConfig 阶段已被拒绝，这里兜底按空串处理（热更新快照同理）。
+func (c *ServerConfig) NormalizedBasePath() string {
+	if c == nil {
+		return ""
+	}
+	p, err := NormalizeBasePath(c.BasePath)
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+// NormalizeBasePath 规范化部署前缀并校验。
+//
+// 接受：""、"/"（等价根路径）、"/filecodebox"、"filecodebox"、"filecodebox/"
+// （后两者自动补/去斜杠）；返回无尾斜杠的绝对路径（根路径返回 ""）。
+// 拒绝：含空白/控制字符/查询或片段符、出现 "."/".." 段、段内出现字母数字与
+// - _ . ~ 之外的字符（避免 nginx/K8s path 注入歧义）。
+func NormalizeBasePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	p = strings.TrimSuffix(p, "/")
+	if p == "" {
+		return "", nil
+	}
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("base_path 含非法路径段 %q", seg)
+		}
+		for _, r := range seg {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+				r == '-', r == '_', r == '.', r == '~':
+			default:
+				return "", fmt.Errorf("base_path 含非法字符 %q（仅允许字母/数字/-_.~）", r)
+			}
+		}
+	}
+	return p, nil
 }
 
 // LogConfig 日志配置

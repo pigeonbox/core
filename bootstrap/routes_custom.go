@@ -222,7 +222,9 @@ func customizedRegister(r *server.Hertz) {
 	// 缓存（NoRoute 里手写的 c.File 对大文件 ES module 的 Range/缓冲处理不够稳定，
 	// 会导致浏览器 "Failed to fetch dynamically imported module"）。
 	r.StaticFS("/assets", &app.FS{
-		Root:          filepath.Join(staticOpts.StaticDir, "assets"),
+		Root: filepath.Join(staticOpts.StaticDir, "assets"),
+		// PathRewrite 拿到的是通配符段（/*filepath ⇒ "/xxx.js"），不含部署前缀
+		// （前缀在路由匹配时已消费）⇒ 恒剥 1 段，与 base_path 无关。
 		PathRewrite:   app.NewPathSlashesStripper(1),
 		CacheDuration: 7 * 24 * time.Hour,
 	})
@@ -268,6 +270,24 @@ func customizedRegister(r *server.Hertz) {
 	//   3. API 路径未命中 → 404 JSON
 	r.NoRoute(func(ctx context.Context, c *app.RequestContext) {
 		path := string(c.Request.URI().Path())
+		// 二级路径部署：前缀外的请求不归应用（探针别名除外）——
+		// SPA 只在前缀内回退，避免把根路径上的杂散请求吞成 index.html。
+		if basePath := config.Server.NormalizedBasePath(); basePath != "" {
+			if _, stripped := c.Get(basePathStrippedKey); !stripped {
+				if serveRootProbe(ctx, c, path) {
+					return
+				}
+				if path == "/" {
+					c.Redirect(consts.StatusFound, []byte(basePath+"/"))
+					return
+				}
+				c.JSON(consts.StatusNotFound, map[string]interface{}{
+					"code":    errcode.CodeNotFound,
+					"message": "not found",
+				})
+				return
+			}
+		}
 		if isAPIPath(path) {
 			c.JSON(consts.StatusNotFound, map[string]interface{}{
 				"code":    errcode.CodeNotFound,

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/baseurl"
 	"github.com/stretchr/testify/assert"
 )
@@ -51,4 +52,15 @@ func TestPublicBaseMiddleware_ConfiguredWins(t *testing.T) {
 	got := runPublicBase(t, "lan.local:8080", "")
 	// 显式配置优先级高于请求来源（baseurl 包契约）
 	assert.Equal(t, "https://pub.example.com", baseurl.Resolve(got, "https://pub.example.com"))
+}
+
+// 二级路径部署：动态推断的公开地址必须带部署前缀，否则后端生成的
+// full_share_url / 预签名回调会指向反代根（浏览器 404）。
+func TestPublicBaseMiddleware_IncludesBasePath(t *testing.T) {
+	prev := config
+	config = &conf.AppConfiguration{Server: conf.ServerConfig{BasePath: "/filecodebox"}}
+	t.Cleanup(func() { config = prev })
+
+	got := runPublicBase(t, "example.com", "https")
+	assert.Equal(t, "https://example.com/filecodebox", baseurl.Resolve(got, ""))
 }
