@@ -21,7 +21,15 @@ func observeLogs(t *testing.T) *observer.ObservedLogs {
 	old := logger.Logger
 	core, logs := observer.New(zapcore.DebugLevel)
 	logger.Logger = zap.New(core)
-	t.Cleanup(func() { logger.Logger = old })
+	t.Cleanup(func() {
+		if old != nil {
+			logger.Logger = old
+			return
+		}
+		// logger.get() 的惰性兜底 once 可能已在用例期间被消费；还原成 nil 会让
+		// 后续用例拿到 nil logger（SIGSEGV）。还原为 no-op，保持「未初始化」语义。
+		logger.Logger = zap.NewNop()
+	})
 	return logs
 }
 
