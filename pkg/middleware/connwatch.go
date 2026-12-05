@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -8,51 +9,58 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/pigeonbox/core/pkg/logger"
 	"go.uber.org/zap"
 )
 
-// WatchInterruptedConns 包装监听器，在**连接层**兜底记录「未完成请求」。
+// WatchTransport 在 hertz 的 **transporter** 层装饰连接，兜底记录「未完成请求」。
 //
-// 为什么在连接层（core#247）：hertz 在请求体读取阶段被对端掐断/重置时不会进入
-// 中间件链 ⇒ AccessLog 零记录，排障会误判「请求根本没到后端」。连接层能看到读/写
-// 错误与已传字节数，至少在中断时落一行；能进中间件的请求仍由 AccessLog 记录
-// （两者用 message 区分："http conn interrupted" vs "http request"）。
+// 为什么不在监听器上包装（2026-12-05 实录）：hertz 的 netpoll 直接 epoll 监听 fd，
+// **不支持自定义 net.Listener**（WithListener 文档明确要求配 standard transporter），
+// 包一层监听器会让 `eventLoop.Serve` 返回错误并 panic「netpoll server exit」——
+// 已在 hub 冒烟实测炸过一次。transporter 是 hertz 官方定制点，装饰 `network.Conn`
+// 不改变 netpoll 的收包路径，只透传并计数。
 //
-// 降噪口径（每连接最多一行）：
-//   - 读方向 EOF：仅当本连接**从未写过响应**（bytes_written==0）时按 Info 记录——
-//     这正是「请求体传到一半对端关闭」的形态（未回包）；keep-alive 空闲关闭或
-//     请求之间关闭（早已回过包）只记 Debug。
-//   - 其他读写错误（reset / broken pipe / 超时 / unexpected EOF）：传过字节即 Info。
-//   - 一个字节都没动过的连接（握手失败 / 空闲复位）不记录。
+// 记录口径与降噪（每连接最多一行）：
+//   - 读 EOF 仅当本连接**从未写过响应**（bytes_written==0）时按 Info 记录——
+//     这正是「请求体传到一半对端关闭」的形态；回包后的空闲关闭只记 Debug。
+//   - 其他读写错误（reset / broken pipe / 超时 / unexpected EOF）传过字节即 Info。
+//   - 一个字节都没动过的连接不记录。
 //
-// 计数器：http_conn_interrupt_total{phase,class}（metrics 未启用时静默跳过）。
-func WatchInterruptedConns(ln net.Listener) net.Listener {
-	if ln == nil {
+// 计数：http_conn_interrupt_total{phase,class}（metrics 未启用时 no-op）。
+func WatchTransport(base network.Transporter) network.Transporter {
+	if base == nil {
 		return nil
 	}
-	return &watchListener{Listener: ln}
+	return &watchTransport{base: base}
 }
 
-type watchListener struct{ net.Listener }
+type watchTransport struct{ base network.Transporter }
 
-func (l *watchListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return &watchedConn{Conn: c}, nil
+func (t *watchTransport) Close() error { return t.base.Close() }
+
+func (t *watchTransport) Shutdown(ctx context.Context) error { return t.base.Shutdown(ctx) }
+
+func (t *watchTransport) ListenAndServe(onData network.OnData) error {
+	return t.base.ListenAndServe(func(ctx context.Context, conn interface{}) error {
+		if nc, ok := conn.(network.Conn); ok {
+			return onData(ctx, &watchConn{Conn: nc})
+		}
+		return onData(ctx, conn)
+	})
 }
 
-// watchedConn 统计本连接的读写字节数，并在中断时（每连接一次）落日志 + 计数。
-type watchedConn struct {
-	net.Conn
+// watchConn 包装 network.Conn（netpoll / standard 的实现在内），
+// 只覆盖消费数据的读写方法做计数与错误上报；其余方法经内嵌接口透传。
+type watchConn struct {
+	network.Conn
 	readBytes  atomic.Int64
 	writeBytes atomic.Int64
 	once       sync.Once
 }
 
-func (c *watchedConn) Read(p []byte) (int, error) {
+func (c *watchConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.readBytes.Add(int64(n))
@@ -63,7 +71,7 @@ func (c *watchedConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *watchedConn) Write(p []byte) (int, error) {
+func (c *watchConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
 		c.writeBytes.Add(int64(n))
@@ -74,7 +82,64 @@ func (c *watchedConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *watchedConn) report(phase string, err error) {
+func (c *watchConn) ReadByte() (byte, error) {
+	b, err := c.Conn.ReadByte()
+	if err == nil {
+		c.readBytes.Add(1)
+	} else {
+		c.report("read", err)
+	}
+	return b, err
+}
+
+func (c *watchConn) ReadBinary(n int) ([]byte, error) {
+	p, err := c.Conn.ReadBinary(n)
+	if len(p) > 0 {
+		c.readBytes.Add(int64(len(p)))
+	}
+	if err != nil {
+		c.report("read", err)
+	}
+	return p, err
+}
+
+func (c *watchConn) Skip(n int) error {
+	if err := c.Conn.Skip(n); err != nil {
+		c.report("read", err)
+		return err
+	}
+	c.readBytes.Add(int64(n))
+	return nil
+}
+
+func (c *watchConn) Peek(n int) ([]byte, error) {
+	p, err := c.Conn.Peek(n)
+	if err != nil {
+		c.report("read", err)
+	}
+	return p, err
+}
+
+func (c *watchConn) WriteBinary(b []byte) (int, error) {
+	n, err := c.Conn.WriteBinary(b)
+	if n > 0 {
+		c.writeBytes.Add(int64(n))
+	}
+	if err != nil {
+		c.report("write", err)
+	}
+	return n, err
+}
+
+func (c *watchConn) Flush() error {
+	if err := c.Conn.Flush(); err != nil {
+		c.report("write", err)
+		return err
+	}
+	return nil
+}
+
+func (c *watchConn) report(phase string, err error) {
 	read, written := c.readBytes.Load(), c.writeBytes.Load()
 	if read == 0 && written == 0 {
 		return // 一个字节都没动过：空闲连接关闭/握手失败，不归「未完成请求」
@@ -86,7 +151,7 @@ func (c *watchedConn) report(phase string, err error) {
 		GetMetrics().ObserveConnInterrupt(phase, class)
 		fields := []zap.Field{
 			zap.String("phase", phase),
-			zap.String("ip", remoteHost(c.RemoteAddr())),
+			zap.String("ip", remoteHost(c.Conn.RemoteAddr())),
 			zap.Int64("bytes_read", read),
 			zap.Int64("bytes_written", written),
 			zap.String("err_class", class),
