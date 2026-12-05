@@ -308,6 +308,8 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	// server.base_url 未配置时按请求来源动态推断公开 base（share/presign 的
 	// 分享链接/直传回调地址用）。禁止静态拼接 server.host——那是监听地址
 	// （0.0.0.0），对外不可达（2026-10-07 真机事故：分享成功弹窗 0.0.0.0 链接）。
+	// 二级路径部署：动态 base 必须带部署前缀，否则后端生成的 full_share_url /
+	// 预签名回调仍指向反代根（前端 siteBaseUrl 的回退只能兜展示面）。
 	if config.Server.BaseURL == "" {
 		h.Use(publicBaseMiddleware())
 	}
@@ -449,7 +451,14 @@ func publicBaseMiddleware() app.HandlerFunc {
 			if string(c.Request.Header.Peek("X-Forwarded-Proto")) == "https" {
 				scheme = "https"
 			}
-			ctx = context.WithValue(ctx, baseurl.PublicBaseCtxKey, scheme+"://"+host)
+			// 二级路径部署：动态推断的公开地址也要带前缀，后端生成的
+			// 分享链接/直传回调才与浏览器地址一致（base_url 显式配置时
+			// 由运维负责含前缀，走不到这里）。config 在裸装单测里可能为 nil。
+			base := scheme + "://" + host
+			if config != nil {
+				base += config.Server.NormalizedBasePath()
+			}
+			ctx = context.WithValue(ctx, baseurl.PublicBaseCtxKey, base)
 		}
 		c.Next(ctx)
 	}
