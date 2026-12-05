@@ -1,8 +1,8 @@
 module github.com/pigeonbox/core
 
-go 1.26.5
+go 1.27.0
 
-toolchain go1.26.11
+toolchain go1.27.4
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
