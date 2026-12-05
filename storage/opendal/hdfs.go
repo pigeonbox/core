@@ -35,7 +35,7 @@ func newHDFSDriver(opts map[string]string) (*hdfsDriver, error) {
 		endpoint: ep,
 		user:     strings.TrimSpace(opts["user"]),
 		root:     strings.Trim(opts["root"], "/"),
-		client:   &http.Client{Timeout: 5 * time.Minute},
+		client:   newSSRFGuardedClient(5 * time.Minute),
 	}, nil
 }
 
