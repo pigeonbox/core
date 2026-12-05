@@ -33,10 +33,10 @@ require (
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/oekit/authx v0.15.0
-	github.com/oekit/concurrency v0.41.0
+	github.com/oekit/concurrency v0.43.0
 	github.com/oekit/core v0.19.0
 	github.com/oekit/gormx v0.16.0
-	github.com/oekit/pkg v0.62.0
+	github.com/oekit/pkg v0.67.0
 	github.com/oekit/redisx v0.16.8
 	github.com/pkg/sftp v1.13.13
 	github.com/studio-b12/gowebdav v0.13.0

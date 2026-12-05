@@ -176,9 +176,7 @@ func (rl *RateLimiter) rebuildLimiters(cfg RateLimitConfig) {
 		if burst <= 0 {
 			burst = qps
 		}
-		if old := rl.limiters[s]; old != nil {
-			old.Close()
-		}
+		closeLimiter(rl.limiters[s])
 		rl.limiters[s] = ratelimit.NewKeyedLimiter(func() ratelimit.Limiter {
 			return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
 		}, limiterIdleTTL)
@@ -207,13 +205,28 @@ func (rl *RateLimiter) UpdateConfig(cfg RateLimitConfig) {
 	rl.rebuildLimiters(cfg)
 }
 
+// closeLimiter 关停某个 scope 的桶托管（oekit KeyedLimiter#Close）。
+//
+// 上游 v0.43.0 起签名是 Close(ctx) error（此前是无参 Close）：ctx 目前**不参与
+// 有界化**——实现即关 done、清理循环经 select 立即退出，没有排空窗口；错误口径
+// 透传 registry 关停结果，恒 nil。故这里用 Background 并显式丢弃返回值。
+//
+// 收成单一入口而不是在两处各写一遍：将来上游真引入排空窗口（ctx 变成有意义的
+// 超时），只改这一处；两处调用点也不必各自重复「为什么是 Background」。
+func closeLimiter(kl *ratelimit.KeyedLimiter) {
+	if kl == nil {
+		return
+	}
+	_ = kl.Close(context.Background())
+}
+
 // Stop 停止封禁表清扫循环与各 scope 桶托管的自管清理
 func (rl *RateLimiter) Stop() {
 	rl.gcCancel()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	for _, kl := range rl.limiters {
-		kl.Close()
+		closeLimiter(kl)
 	}
 }
 
