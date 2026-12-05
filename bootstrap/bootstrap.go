@@ -256,6 +256,10 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 		// ⚠️ 不要在监听器上包装：netpoll 直接 epoll 监听 fd，自定义 net.Listener
 		// 不被支持（会 panic「netpoll server exit」，2026-12-05 冒烟实录）。
 		server.WithTransport(bootstrapWatchTransport),
+		// 二级路径部署（PB_SERVER_BASE_PATH）：根 RouterGroup 挂前缀 ⇒ 生成路由、
+		// 手写路由、StaticFS 全部自动带前缀；路径在中间件层剥回规范形态，
+		// 探针保持根路径（见 basepath.go）。空串归一为 "/"（等价根路径部署）。
+		server.WithBasePath(config.Server.NormalizedBasePath()),
 	)
 
 	// 可观测性：初始化 Prometheus 指标（在注册中间件前完成）
@@ -291,6 +295,10 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	h.Use(middleware.Recovery())
 	h.Use(middleware.RequestID())
 	h.Use(middleware.AccessLog())
+	// base_path 剥前缀：路由匹配已按前缀完成，这里把 URI.Path 还原成规范
+	// 路径，让限流分桶/门卫/bodylimit 等全部既有绝对路径判定零改动生效。
+	// 位置在 AccessLog 之后：访问日志保留原始（带前缀）路径便于对照。
+	h.Use(basePathNormalize(config.Server.NormalizedBasePath()))
 	if config.Observability.Metrics.Enabled {
 		h.Use(middleware.MetricsMiddleware())
 	}
@@ -390,8 +398,11 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	// 与 contracts IDL 规范（api.* 注解，带完整 schema）合并——IDL 治理域
 	// 以 IDL schema 为准，customizedRegister 手写路由由骨架补齐覆盖。
 	routes := make([]customHandler.OpenAPIRoute, 0, len(h.Routes()))
+	basePath := config.Server.NormalizedBasePath()
 	for _, rt := range h.Routes() {
-		routes = append(routes, customHandler.OpenAPIRoute{Method: rt.Method, Path: rt.Path})
+		// 契约/文档路径是规范路径（不带部署前缀）；OpenAPI servers 由
+		// server.base_url 表达（二级路径部署时应配成 https://host/<前缀>）。
+		routes = append(routes, customHandler.OpenAPIRoute{Method: rt.Method, Path: stripBasePath(rt.Path, basePath)})
 	}
 	baseURL := ""
 	if cfg := conf.GetGlobalConfig(); cfg != nil {

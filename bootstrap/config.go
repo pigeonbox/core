@@ -73,6 +73,12 @@ func InitConfig(configPath string) (*Config, error) {
 		return nil, err
 	}
 
+	// 二级路径部署前缀：非法值直接拒绝启动（静默退化到根路径会让运维以为
+	// 「配了但没生效」，排障成本远高于启动期一条明确报错）。
+	if _, err := conf.NormalizeBasePath(cfg.Server.BasePath); err != nil {
+		return nil, fmt.Errorf("server.base_path 非法: %w", err)
+	}
+
 	return &cfg, nil
 }
 
@@ -82,6 +88,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("server.port", 12345)
 	v.SetDefault("server.mode", "debug")
 	v.SetDefault("server.base_url", "")
+	v.SetDefault("server.base_path", "")
 	v.SetDefault("database.driver", "sqlite")
 	v.SetDefault("database.db_name", "./data/pigeonbox.db")
 	// auto_migrate 默认 true:env-only 形态(无 config.yaml,如 openwrt/fnos 容器)
@@ -176,6 +183,8 @@ var envBindings = map[string][]string{
 	"server.port":     {"PB_SERVER_PORT", "PORT"},
 	"server.mode":     {"PB_SERVER_MODE"},
 	"server.base_url": {"PB_SERVER_BASE_URL", "BASE_URL"},
+	// 二级路径部署前缀（仅启动期生效；探针不跟，见 bootstrap/basepath.go）
+	"server.base_path": {"PB_SERVER_BASE_PATH"},
 	// database
 	"database.driver":   {"PB_DATABASE_DRIVER", "DATABASE_TYPE", "DB_TYPE"},
 	"database.db_name":  {"PB_DATABASE_DB_NAME", "DATABASE_NAME", "DB_NAME"},
