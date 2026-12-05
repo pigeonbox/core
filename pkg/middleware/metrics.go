@@ -4,6 +4,8 @@
 //   - RequestsTotal（Counter）：请求总数，按 method/path/status 打标
 //   - RequestDurationSeconds（Histogram）：请求延迟分布
 //   - RequestsInFlight（Gauge）：当前处理中的请求数
+//   - ConnInterruptTotal（Counter）：连接层中断计数，按 phase/class 打标
+//     （core#247：未进中间件就被掐断的请求在日志之外还有一个可看曲线的计数）
 //
 // 指标通过 /metrics 端点暴露（由 bootstrap customizedRegister 注册 promhttp.Handler）。
 package middleware
@@ -23,6 +25,10 @@ type Metrics struct {
 	requestsTotal    *prometheus.CounterVec
 	requestDuration  *prometheus.HistogramVec
 	requestsInFlight *prometheus.GaugeVec
+	// connInterrupted 连接层中断（core#247）：phase ∈ read/write，
+	// class ∈ eof/unexpected_eof/peer_reset/peer_broken_pipe/timeout/local_closed/other
+	// （值域由 connwatch.classifyConnErr 封闭 ⇒ 标签基数有界）。
+	connInterrupted *prometheus.CounterVec
 
 	// 路径标签基数守卫（2026-10-08 加固）：path 是攻击者可控的自由文本，
 	// 归一化启发式无法覆盖全部形态（全小写字母随机串即绕过）——超过上限的
@@ -64,10 +70,14 @@ func NewMetrics() *Metrics {
 			Name: "http_requests_in_flight",
 			Help: "Number of HTTP requests currently being processed.",
 		}, []string{"method"}),
+		connInterrupted: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "http_conn_interrupt_total",
+			Help: "Connections interrupted before a response completed, by phase and error class.",
+		}, []string{"phase", "class"}),
 		seenPaths:   map[string]struct{}{},
 		pathBounded: true,
 	}
-	prometheus.MustRegister(m.requestsTotal, m.requestDuration, m.requestsInFlight)
+	prometheus.MustRegister(m.requestsTotal, m.requestDuration, m.requestsInFlight, m.connInterrupted)
 	metricsInstance = m
 	return m
 }
@@ -94,6 +104,15 @@ func (m *Metrics) boundPath(p string) string {
 // GetMetrics 返回已注册的指标实例（未初始化返回 nil）。
 func GetMetrics() *Metrics {
 	return metricsInstance
+}
+
+// ObserveConnInterrupt 记一次连接层中断（core#247）。未启用 metrics 时为 no-op
+// （nil 接收者），调用方不必判空。
+func (m *Metrics) ObserveConnInterrupt(phase, class string) {
+	if m == nil {
+		return
+	}
+	m.connInterrupted.WithLabelValues(phase, class).Inc()
 }
 
 // normalizePath 收敛动态路径，避免高基数标签（如 /share/:code 而非 /share/ABC123）。
