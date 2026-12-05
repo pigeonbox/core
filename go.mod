@@ -9,7 +9,7 @@ require (
 	github.com/cloudwego/hertz v0.10.6
 	github.com/disintegration/imaging v1.6.2
 	github.com/glebarez/sqlite v1.11.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/pigeonbox/contracts v0.26.0
 	github.com/prometheus/client_golang v1.25.0
@@ -32,12 +32,12 @@ require (
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/oekit/authx v0.15.0
-	github.com/oekit/concurrency v0.41.0
-	github.com/oekit/core v0.19.0
-	github.com/oekit/gormx v0.16.0
-	github.com/oekit/pkg v0.62.0
-	github.com/oekit/redisx v0.16.8
+	github.com/oekit/authx v0.17.1
+	github.com/oekit/concurrency v0.43.0
+	github.com/oekit/core v0.21.0
+	github.com/oekit/gormx v0.16.1
+	github.com/oekit/pkg v0.69.0
+	github.com/oekit/redisx v0.17.0
 	github.com/pkg/sftp v1.13.13
 	github.com/studio-b12/gowebdav v0.13.0
 	golang.org/x/image v0.48.0
@@ -80,7 +80,7 @@ require (
 	github.com/minio/md5-simd v1.1.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/oekit/logx v0.13.0 // indirect
+	github.com/oekit/logx v0.14.0 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect

@@ -177,7 +177,10 @@ func (rl *RateLimiter) rebuildLimiters(cfg RateLimitConfig) {
 			burst = qps
 		}
 		if old := rl.limiters[s]; old != nil {
-			old.Close()
+			// concurrency v0.42 起 Close(ctx) error：ctx 暂不参与有界化（停机即关 done、
+			// 清扫循环经 select 立即退出，无排空窗口）⇒ 热更路径没有请求域 ctx，用 Background；
+			// 返回值恒 nil，显式忽略。
+			_ = old.Close(context.Background())
 		}
 		rl.limiters[s] = ratelimit.NewKeyedLimiter(func() ratelimit.Limiter {
 			return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
@@ -213,7 +216,7 @@ func (rl *RateLimiter) Stop() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	for _, kl := range rl.limiters {
-		kl.Close()
+		_ = kl.Close(context.Background())
 	}
 }
 
