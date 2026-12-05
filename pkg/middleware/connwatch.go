@@ -151,7 +151,7 @@ func (c *watchConn) report(phase string, err error) {
 		GetMetrics().ObserveConnInterrupt(phase, class)
 		fields := []zap.Field{
 			zap.String("phase", phase),
-			zap.String("ip", remoteHost(c.Conn.RemoteAddr())),
+			zap.String("ip", remoteHost(c.RemoteAddr())),
 			zap.Int64("bytes_read", read),
 			zap.Int64("bytes_written", written),
 			zap.String("err_class", class),
