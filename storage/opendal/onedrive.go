@@ -62,7 +62,7 @@ func newOneDriveDriver(opts map[string]string) (*onedriveDriver, error) {
 		tenant:       tenant,
 		driveID:      strings.TrimSpace(opts["drive_id"]),
 		root:         strings.Trim(opts["root"], "/"),
-		client:       &http.Client{Timeout: 15 * time.Minute},
+		client:       newSSRFGuardedClient(15 * time.Minute),
 	}, nil
 }
 

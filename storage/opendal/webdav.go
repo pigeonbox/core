@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/studio-b12/gowebdav"
 )
@@ -18,6 +19,12 @@ import (
 type webdavDriver struct {
 	client *gowebdav.Client
 	root   string
+	// dirs 已确认存在的远端目录缓存（core#251：此前每次写都 MkdirAll，
+	// 远端已存在时是纯冗余往返——PROPFIND/MKCOL 链 × 每片 × 并发写）。
+	// 只增不减：删除文件不删目录，缓存永不失效；目录被外部删掉导致写失败
+	// 时下方会失效重试一次。
+	mu   sync.Mutex
+	dirs map[string]struct{}
 }
 
 // newWebDAVDriver 构造 WebDAV 驱动。
@@ -37,7 +44,38 @@ func newWebDAVDriver(opts map[string]string) (*webdavDriver, error) {
 	}
 	client := gowebdav.NewClient(raw,
 		strings.TrimSpace(opts["username"]), opts["password"])
-	return &webdavDriver{client: client, root: strings.Trim(opts["root"], "/")}, nil
+	// core#250：拨号期 SSRF 复判（保存期 ValidateEndpointURL 的 TOCTOU 补口；
+	// 局域网存储需 security.ssrf.allow_private_networks=true）。
+	client.SetTransport(newSSRFGuardedTransport())
+	return &webdavDriver{
+		client: client,
+		root:   strings.Trim(opts["root"], "/"),
+		dirs:   make(map[string]struct{}),
+	}, nil
+}
+
+// ensureDir 目录存在性检查（带进程内缓存，失败路径失效缓存后重试一次）。
+func (d *webdavDriver) ensureDir(dir string) error {
+	d.mu.Lock()
+	_, ok := d.dirs[dir]
+	d.mu.Unlock()
+	if ok {
+		return nil
+	}
+	if err := d.client.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.dirs[dir] = struct{}{}
+	d.mu.Unlock()
+	return nil
+}
+
+// invalidateDir 外部删除/并发 MKCOL 冲突时清缓存，让下一次写重新建目录。
+func (d *webdavDriver) invalidateDir(dir string) {
+	d.mu.Lock()
+	delete(d.dirs, dir)
+	d.mu.Unlock()
 }
 
 // abs key → 远端绝对路径
@@ -65,17 +103,36 @@ func (d *webdavDriver) notExistWrap(key string, err error) error {
 }
 
 func (d *webdavDriver) Write(ctx context.Context, key string, data []byte) error {
-	if err := d.client.MkdirAll(path.Dir(d.abs(key)), 0755); err != nil {
+	dir := path.Dir(d.abs(key))
+	if err := d.ensureDir(dir); err != nil {
 		return err
 	}
-	return d.client.Write(d.abs(key), data, 0644)
+	if err := d.client.Write(d.abs(key), data, 0644); err != nil {
+		// 目录可能被外部删除：失效缓存后重试一次（仍失败则原样返回）。
+		d.invalidateDir(dir)
+		if err2 := d.ensureDir(dir); err2 != nil {
+			return err
+		}
+		return d.client.Write(d.abs(key), data, 0644)
+	}
+	return nil
 }
 
 func (d *webdavDriver) WriteStream(ctx context.Context, key string, r io.Reader, size int64) error {
-	if err := d.client.MkdirAll(path.Dir(d.abs(key)), 0755); err != nil {
+	dir := path.Dir(d.abs(key))
+	if err := d.ensureDir(dir); err != nil {
 		return err
 	}
-	return d.client.WriteStream(d.abs(key), r, 0644)
+	if err := d.client.WriteStream(d.abs(key), r, 0644); err != nil {
+		d.invalidateDir(dir)
+		if err2 := d.ensureDir(dir); err2 != nil {
+			return err
+		}
+		// ⚠️ reader 已被失败的那次写消费掉不可重放——流式写失败只失效缓存，
+		// 由调用方（分片合并/上传重试）重新打开分片；此处不再二次写。
+		return err
+	}
+	return nil
 }
 
 func (d *webdavDriver) Read(ctx context.Context, key string) ([]byte, error) {

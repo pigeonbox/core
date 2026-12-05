@@ -297,10 +297,11 @@ func TestFederationFollowsRedirect(t *testing.T) {
 //   - 豁免文件被收编/删除后仍留在清单 ⇒ 红（清单必须匹配现实，防陈旧）；
 //   - 注册表自身不再构造 ⇒ 红（守卫自身失效自检）。
 //
-// 豁免条目仅剩 OpenDAL 三家驱动（SDK 持有长传 transport，挂 outbound.New 会
-// 把 5min/15min 长传腰斩成客户端级超时——挂不上，理由随条目登记）。原豁免的
-// app/storage 探测（死代码已删）与 app/updatecheck（TargetUpdateCheck 收编）
-// 已于 core#173 第二片移出清单。
+// 豁免条目 = OpenDAL 驱动的**守卫客户端工厂**（core#250 收编）：三家驱动
+// （azblob/hdfs/onedrive）逻辑上的长传客户端统一由 storage/opendal/httpclient.go
+// 的 newSSRFGuardedClient 构造——它不能挂 outbound.New（会把 5min/15min 长传
+// 腰斩成 15s 客户端级超时），但已挂 security.SSRFDialContext 拨号复判。
+// 原先按文件豁免的三家驱动已无裸构造，条目移除；新增裸构造仍会判红。
 func TestOutboundClientExclusivity(t *testing.T) {
 	root, err := moduleRoot()
 	if err != nil {
@@ -308,12 +309,8 @@ func TestOutboundClientExclusivity(t *testing.T) {
 	}
 
 	registryFile := "pkg/outbound/outbound.go"
-	// core#173 第二片后仅剩 OpenDAL 三家：SDK 持有长传 transport，挂
-	// outbound.New 会把 5min/15min 长传腰斩成客户端级超时——挂不上，理由随条目。
 	exempt := map[string]string{
-		"storage/opendal/azblob.go":   "OpenDAL 驱动 5min 长传（大文件语义，不适用 15s 基准）",
-		"storage/opendal/hdfs.go":     "OpenDAL 驱动 5min 长传（大文件语义，不适用 15s 基准）",
-		"storage/opendal/onedrive.go": "OpenDAL 驱动 15min 长传（大文件语义，不适用 15s 基准）",
+		"storage/opendal/httpclient.go": "OpenDAL 守卫客户端工厂（长传超时 + security.SSRFDialContext 拨号复判，core#250）",
 	}
 
 	found := map[string]bool{}

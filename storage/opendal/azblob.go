@@ -59,7 +59,7 @@ func newAzBlobDriver(opts map[string]string) (*azblobDriver, error) {
 		sas:       strings.TrimSpace(opts["sas"]),
 		endpoint:  endpoint,
 		root:      strings.Trim(opts["root"], "/"),
-		client:    &http.Client{Timeout: 5 * time.Minute},
+		client:    newSSRFGuardedClient(5 * time.Minute),
 	}, nil
 }
 
