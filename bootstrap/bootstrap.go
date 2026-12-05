@@ -7,13 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
-	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/core/lifecycle"
 	"github.com/pigeonbox/contracts/openapi"
@@ -244,11 +242,8 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	// Content-Length 分级预判，超限 413 且 body 零读入）。这里保留选项只为
 	// 非流式回退路径的缓冲语义与历史口径（gate.HTTPBodyLimit 的资源守卫对账），
 	// 不再宣称「应用层强制」。不变量：nginx PB_MAX_BODY_SIZE ≥ 各级限值。
-	// 监听器先建后交给 hertz（core#247）：连接层兜底记录「未完成请求」的中断
-	// 日志（hertz 在请求体读取阶段被掐断时不进中间件链 ⇒ AccessLog 零记录）。
-	// 预建失败（端口占用等）⇒ 回退 WithHostPorts，让 hertz 既有的启动错误路径接管。
-	addr := fmt.Sprintf("%s:%d", config.Server.Host, port)
-	baseOpts := []hertzconfig.Option{
+	h := server.New(
+		server.WithHostPorts(fmt.Sprintf("%s:%d", config.Server.Host, port)),
 		server.WithMaxRequestBodySize(int(gate.HTTPBodyLimit())),
 		// 请求体流式透传：presign 中转（upload-direct）按流落盘，大文件不整体进内存
 		server.WithStreamBody(true),
@@ -257,15 +252,11 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 		// multipart 面失效（解析先于中间件）。开启后 multipart 延迟到 handler
 		// 按需解析——此时 BodyLimit 已放行/拒绝完毕。
 		server.WithDisablePreParseMultipartForm(true),
-	}
-	if ln, lnErr := net.Listen("tcp", addr); lnErr == nil {
-		baseOpts = append(baseOpts, server.WithListener(middleware.WatchInterruptedConns(ln)))
-	} else {
-		logger.Warn("http 监听器预创建失败,回退 hertz 内建监听",
-			zap.String("addr", addr), zap.Error(lnErr))
-		baseOpts = append(baseOpts, server.WithHostPorts(addr))
-	}
-	h := server.New(baseOpts...)
+		// 观测兜底（core#247）：在 transporter 层装饰 network.Conn（hertz 官方定制点）。
+		// ⚠️ 不要在监听器上包装：netpoll 直接 epoll 监听 fd，自定义 net.Listener
+		// 不被支持（会 panic「netpoll server exit」，2026-12-05 冒烟实录）。
+		server.WithTransport(bootstrapWatchTransport),
+	)
 
 	// 可观测性：初始化 Prometheus 指标（在注册中间件前完成）
 	if config.Observability.Metrics.Enabled {
