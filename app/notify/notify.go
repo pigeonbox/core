@@ -18,7 +18,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/oekit/concurrency/async"
-	"github.com/oekit/pkg/contextx"
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/stringx"
 	"github.com/pigeonbox/core/internal/paging"
@@ -764,7 +763,7 @@ func sanitizePushErr(err error, secret string) error {
 //
 //   - 各渠道**独立 best-effort**：async.GoSafe（禁裸 go），失败只记日志，
 //     一渠道失败不影响他渠道，更不影响站内信落库主流程；
-//   - ctx 取 contextx.ValueOnlyFrom：剥离取消/超时——fire-and-forget 请求若继承
+//   - ctx 取 context.WithoutCancel：剥离取消/超时——fire-and-forget 请求若继承
 //     请求 ctx 会在请求尾后被掐断（间歇性推送失败），超时由 client 兜；
 //   - 闭包捕获**已 Load 的配置快照**（同 mailer 的注释）：热重建换配置时，
 //     本次发送用同一个实例（不会"判空时非 nil、发送时已换掉"）。
@@ -786,9 +785,10 @@ func (s *Service) dispatchExternal(ctx context.Context, event string, payload in
 			hookBody = b
 		}
 	}
-	// ValueOnlyFrom 剥离取消/超时：请求返回即取消请求 ctx,fire-and-forget
+	// context.WithoutCancel 剥离取消/超时：请求返回即取消请求 ctx,fire-and-forget
 	// 推送若继承之会在请求尾后被掐断(间歇性推送失败);超时由 client 兜
-	pushCtx := contextx.ValueOnlyFrom(ctx)
+	// （pkg v0.69 起 contextx.ValueOnlyFrom 废弃：与 stdlib 语义逐项等价）。
+	pushCtx := context.WithoutCancel(ctx)
 	if hookBody != nil {
 		async.GoSafeLabeled("notify-webhook", func() {
 			if err := s.sendWebhook(pushCtx, event, hookBody); err != nil {
