@@ -24,7 +24,7 @@ require (
 	github.com/oekit/gormx v0.17.0
 	github.com/oekit/pkg v0.74.1
 	github.com/oekit/redisx v0.20.0
-	github.com/pigeonbox/contracts v0.26.0
+	github.com/pigeonbox/contracts v0.27.0
 	github.com/pkg/sftp v1.13.13
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
