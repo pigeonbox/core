@@ -54,8 +54,13 @@ func newQuotaFaultRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 		Addr:          mr.Addr(),
 		MaxRetries:    -1,
 		DialerRetries: 1,
-		DialTimeout:   10 * time.Millisecond,
-		ReadTimeout:   2 * time.Second,
+		// 拨号预算 500ms（2026-12-07 由 10ms 抬升）：快速失败的真正依据是
+		// MaxRetries=-1 + DialerRetries=1（不重试），拨号预算只兜病态挂死；
+		// 10ms 在 CI 全量并行（多包同跑、CPU 争抢）下会把调度延迟当成故障——
+		// 实测健康期命令 i/o timeout ⇒ 计数少一次 ⇒ 判据偶发红。拒绝连接
+		// （miniredis 已关）仍是立即返回，不走预算。
+		DialTimeout: 500 * time.Millisecond,
+		ReadTimeout: 2 * time.Second,
 	})
 	t.Cleanup(func() { _ = c.Close() })
 	return mr, c
