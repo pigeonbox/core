@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oagentkit/guardx/rbac"
 	"github.com/oekit/pkg/stringx"
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/baseurl"
@@ -68,6 +69,77 @@ func (c Caller) scopeLevel() int {
 		return scopeGuest
 	}
 }
+
+// ===== 角色能力矩阵（guardx/rbac 收编，2026-12-09）=====
+
+// 角色词表（矩阵判定面的输入；与 scopeLevel 数值序一一对应，仅是词化表达）。
+const (
+	roleAdmin = "admin"
+	roleUser  = "user"
+	roleGuest = "guest"
+)
+
+// roleLevels rbac.Lint 的 Order（从高到低）：单调判据用——admin ⊇ user ⊇ guest。
+var roleLevels = []string{roleAdmin, roleUser, roleGuest}
+
+// Role 调用者的矩阵角色词（scopeLevel 的词化投影；矩阵判定面输入）。
+func (c Caller) Role() string {
+	switch {
+	case c.Admin:
+		return roleAdmin
+	case c.UserID != 0:
+		return roleUser
+	default:
+		return roleGuest
+	}
+}
+
+// scopeMatrix 角色→可见工具矩阵（能力词=工具名；guardx/rbac 收编，2026-12-09）。
+//
+// 语义 = 注册表 MinScope 数值序的矩阵化表达：角色可见 MinScope ≤ 自身等级的
+// 全部工具，guest ⊆ user ⊆ admin。**显式声明**而非运行期从 toolSpecs 推导——
+// toolSpecs 的初始化闭包引用 toolGuard、toolGuard 引用矩阵，静态推导会构成
+// Go 初始化环；显式声明 + 奇偶校验契约（mcp_rbac_contract_test.go 的
+// TestScopeMatrixParity，遍历 toolSpecs × 全角色逐项对账）等价防漂移：
+// 新增/改名/调整 MinScope 而漏同步本矩阵 ⇒ 测试必红。
+//
+// 判定统一走 Matrix.Can（fail-closed：矩阵外角色/能力词恒 false），并由
+// rbac.Lint 钉三条判据：① 每条能力词有执行面消费点（= 注册表同名工具）；
+// ② 角色词表闭合；③ 矩阵单调（高层 ⊇ 低层）。
+var scopeMatrix = rbac.Matrix{
+	roleGuest: []string{
+		"share_text",
+		"share_file",
+	},
+	roleUser: []string{
+		"create_request_code",
+		"preview_share",
+		"share_text",
+		"share_file",
+	},
+	roleAdmin: []string{
+		"create_request_code",
+		"preview_share",
+		"get_share",
+		"get_share_content",
+		"download_share_file",
+		"list_shares",
+		"delete_share",
+		"get_system_status",
+		"get_storage_info",
+		"list_users",
+		"cleanup_expired",
+		"federation_status",
+		"federation_resolve",
+		"p2p_peers",
+		"p2p_invites",
+		"p2p_accept",
+		"share_text",
+		"share_file",
+	},
+}
+
+func toolScopeMatrix() rbac.Matrix { return scopeMatrix }
 
 // userPtr 登录用户 ID 指针（游客=nil，供配额/归因/闸门消费）。
 func (c Caller) userPtr() *uint {

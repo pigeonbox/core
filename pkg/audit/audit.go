@@ -36,10 +36,56 @@ package audit
 
 import (
 	"context"
+	"regexp"
+	"strings"
 
+	"github.com/oagentkit/guardx/logredact"
 	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/pkg/middleware"
 )
+
+// auditRedactor 审计 target 字段的凭据脱敏器（2026-12-09 收编 guardx/logredact）：
+// 在内置规则（Bearer / Authorization / DSN 密码 / URL 凭据）基础上叠加 PigeonBox
+// 专属 pb_sk_* API Key 规则——纵深兜底任何调用点意外把凭据拼进 target 时不落库。
+var auditRedactor = logredact.NewRedactor([]logredact.Rule{
+	{
+		Name: "pigeonbox-api-key",
+		Re:   regexp.MustCompile(`pb_sk_[A-Za-z0-9_-]{8,}`),
+		Repl: "pb_sk_***",
+	},
+})
+
+// reAuditConfigKeys 匹配 config.update 审计里的无敏配置键名清单，如
+// `(keys=base.name,notify.smtp.host)` 或 `(user.keys=allowuserregistration)`。
+// guardx/logredact 的通用 `keys=` 规则会把键名清单整体打码；此处仅豁免括号内
+// 纯配置键名段（不含 URL/空格/pb_sk_），其余任意内容仍全量过 auditRedactor。
+var reAuditConfigKeys = regexp.MustCompile(`\((?:user\.)?keys=[a-zA-Z0-9_.,-]+\)`)
+
+func redactAuditTarget(target string) string {
+	locs := reAuditConfigKeys.FindAllStringIndex(target, -1)
+	if len(locs) == 0 {
+		return auditRedactor(target)
+	}
+	var b strings.Builder
+	b.Grow(len(target))
+	prev := 0
+	for _, loc := range locs {
+		if loc[0] > prev {
+			b.WriteString(auditRedactor(target[prev:loc[0]]))
+		}
+		seg := target[loc[0]:loc[1]]
+		if strings.Contains(seg, "pb_sk_") {
+			b.WriteString(auditRedactor(seg))
+		} else {
+			b.WriteString(seg)
+		}
+		prev = loc[1]
+	}
+	if prev < len(target) {
+		b.WriteString(auditRedactor(target[prev:]))
+	}
+	return b.String()
+}
 
 // Entry 一次关键操作记录（列与 model.AdminOperationLog 的写入列一一对应；
 // Message/LatencyMs 现无写入方，不进本结构）。
@@ -73,9 +119,10 @@ func Record(ctx context.Context, action, target string, success bool) {
 		return
 	}
 	actorID, actorName, ip := middleware.AuditActor(ctx)
+	safeTarget := redactAuditTarget(target)
 	if err := s.Create(ctx, Entry{
 		Action:    action,
-		Target:    target,
+		Target:    safeTarget,
 		Success:   success,
 		ActorID:   actorID,
 		ActorName: actorName,

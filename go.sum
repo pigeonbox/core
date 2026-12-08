@@ -113,6 +113,10 @@ github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
+github.com/oagentkit/guardx v0.30.1 h1:w1k/L3Z6sSfoOMDk6eRn8+HVof1oZEMUxiEAt/DeCBg=
+github.com/oagentkit/guardx v0.30.1/go.mod h1:iM4UEDE7q1IO47lTWh937wuJUaXiPQb78nJrORWEkiU=
+github.com/oagentkit/runtime v0.14.1 h1:Sh9Q2fXZT0KmEC89AMlD7lXEHRerHPTVDJXpPxkrKwI=
+github.com/oagentkit/runtime v0.14.1/go.mod h1:2KAXYPDNpZnZOsPK+uGw8/AY3RgqOBQTvPra5LROJGs=
 github.com/oekit/authx v0.17.1 h1:4htRzVKqc0Yna2AYbRcJ/rcY5YSxAlegBZCg6Xq7kOA=
 github.com/oekit/authx v0.17.1/go.mod h1:g4eT30TVeQPs2AmRp7kJDvgOCdgzvfZCrjYDnO5/ZDY=
 github.com/oekit/concurrency v0.44.1 h1:fdyQGvqiU4kEKEZ0hUhQVsHkWhtDttVdENQoOe20Gy4=
