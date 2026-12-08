@@ -18,6 +18,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/oagentkit/guardx/logredact"
+	"github.com/oagentkit/runtime/hotplug"
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/stringx"
@@ -27,7 +29,6 @@ import (
 	"github.com/pigeonbox/core/pkg/security"
 	"github.com/pigeonbox/core/repo/db/dao"
 	"github.com/pigeonbox/core/repo/db/model"
-	"sync/atomic"
 )
 
 // externalHTTPClient 外部推送共用客户端（webhook / telegram / bark；推送失败
@@ -43,35 +44,25 @@ var (
 	ErrInvalidParam   = errors.New("invalid parameter")
 )
 
+// ChannelBundle 外部通知渠道的不可变一致性快照（2026-12-09 收编
+// oagentkit/runtime/hotplug.Holder）：此前 webhookURL / mailer / telegramCfg /
+// barkCfg 各自持有一个 atomic.Pointer，热重建按四次独立 Store 落盘，并发请求
+// 可能读到「新 webhook + 旧 telegram」的跨代撕裂快照。收编为单一不可变快照 +
+// Holder.Store 原子整包切换后，所有读路径一次 Load() 即拿到同一代四渠道配置。
+type ChannelBundle struct {
+	WebhookURL string
+	Mailer     *SMTPMailer
+	Telegram   *TelegramConfig
+	Bark       *BarkConfig
+}
+
 // Service 通知 service
 type Service struct {
 	notifyRepo *dao.NotifyRepository
 
-	// webhookURL 外部 Webhook 推送地址（空 = 禁用）。
-	//
-	// ⚠️ **原子持有**（2026-10-31 修）：此前是**裸 string 字段**，而
-	// SetWebhookURL 由 bootstrap 的 OnNotifyChanged 钩子在**运行期**调用
-	// （管理员在管理台保存通知配置 ⇒ 整站热重建），读点则分布在事件推送
-	// 路径上（请求并发）⇒ **data race**。
-	//
-	// ⚠️ 且 string 是 **16 字节**（数据指针 + 长度）⇒ 非原子写 ⇒ 并发读可能
-	// 拿到**新指针配旧长度**（撕裂）⇒ 越界读/崩溃。
-	//
-	// ⇒ 改用 atomic.Pointer[string]：写侧整体换指针，读侧 Load() 一次拿到
-	// 一致快照（要么全旧、要么全新）。
-	webhookURL atomic.Pointer[string]
-
-	// mailer 邮件通知渠道（nil = 禁用；P2 SMTP）。
-	//
-	// ⚠️ 同上：运行期热重建写、请求路径读，无锁 ⇒ data race。
-	mailer atomic.Pointer[SMTPMailer]
-
-	// telegramCfg / barkCfg Telegram 与 Bark 外部推送渠道配置（nil = 禁用；
-	// 2026-11-01 外部推送渠道扩展）。
-	//
-	// ⚠️ 同 webhookURL：运行期热重建写、请求路径读 ⇒ 一律 atomic.Pointer 原子持有。
-	telegramCfg atomic.Pointer[TelegramConfig]
-	barkCfg     atomic.Pointer[BarkConfig]
+	// chanMu 串行化单渠道 Set* 的 copy-on-write 更新；读路径无锁直读 channels.Load()。
+	chanMu   sync.Mutex
+	channels hotplug.Holder[ChannelBundle]
 
 	// chanTestSenders 渠道测试发送分发表（core#122；见 channeltest.go）。
 	// 构造期装配一次后只读，无并发写 ⇒ 无需原子持有。
@@ -83,17 +74,62 @@ type Service struct {
 	p2pInviteSent map[string]time.Time
 }
 
-// webhookTarget 当前生效的 Webhook 地址（空串 = 禁用）。
-func (s *Service) webhookTarget() string {
-	if p := s.webhookURL.Load(); p != nil {
-		return *p
+func (s *Service) channelSnapshot() ChannelBundle {
+	if snap := s.channels.Load(); snap != nil {
+		return *snap
 	}
-	return ""
+	return ChannelBundle{}
 }
 
+// ApplyChannels 一次性原子切换全部外部通知渠道（webhook / SMTP / Telegram / Bark），
+// 消除热重建期间四渠道分步写入造成的跨代快照撕裂（runtime/hotplug.Holder）。
+func (s *Service) ApplyChannels(b ChannelBundle) {
+	norm := normalizeChannelBundle(b)
+	s.chanMu.Lock()
+	s.channels.Store(&norm)
+	s.chanMu.Unlock()
+}
+
+func normalizeChannelBundle(b ChannelBundle) ChannelBundle {
+	out := ChannelBundle{
+		WebhookURL: strings.TrimSpace(b.WebhookURL),
+		Mailer:     b.Mailer,
+	}
+	if b.Telegram != nil {
+		c := *b.Telegram
+		c.BotToken = strings.TrimSpace(c.BotToken)
+		c.ChatID = strings.TrimSpace(c.ChatID)
+		if c.BotToken != "" && c.ChatID != "" {
+			out.Telegram = &c
+		}
+	}
+	if b.Bark != nil {
+		c := BarkConfig{
+			ServerURL: strings.TrimSpace(b.Bark.ServerURL),
+			DeviceKey: strings.TrimSpace(b.Bark.DeviceKey),
+		}
+		if c.ServerURL != "" && c.DeviceKey != "" {
+			out.Bark = &c
+		}
+	}
+	return out
+}
+
+func (s *Service) updateChannels(mut func(*ChannelBundle)) {
+	s.chanMu.Lock()
+	defer s.chanMu.Unlock()
+	next := s.channelSnapshot()
+	mut(&next)
+	norm := normalizeChannelBundle(next)
+	s.channels.Store(&norm)
+}
+
+// webhookTarget 当前生效的 Webhook 地址（空串 = 禁用）。
+func (s *Service) webhookTarget() string { return s.channelSnapshot().WebhookURL }
+
 // telegram / bark 当前生效的渠道配置快照（nil = 禁用）。
-func (s *Service) telegram() *TelegramConfig { return s.telegramCfg.Load() }
-func (s *Service) bark() *BarkConfig         { return s.barkCfg.Load() }
+func (s *Service) telegram() *TelegramConfig { return s.channelSnapshot().Telegram }
+func (s *Service) bark() *BarkConfig         { return s.channelSnapshot().Bark }
 
 // NewService 创建 service（repo 构造注入，去全局化终态）
 func NewService(gormDB *gorm.DB) *Service {
@@ -452,9 +488,9 @@ func (s *Service) CreateForUserSimple(ctx context.Context, userID uint, title, c
 	if err == nil {
 		s.dispatchWebhook(ctx, userID, title, content, notifyType, level)
 		// 邮件补发（fire-and-forget；未配置 SMTP/用户无邮箱时内部短路）
-		if m := s.mailer.Load(); m != nil && m.Enabled() {
+		if m := s.Mailer(); m != nil && m.Enabled() {
 			// GoSafeLabeled:SMTP 客户端 panic 不打死进程，只记日志（邮件可下次补发）
-			// ⚠️ 闭包捕获已 Load 的 m（不是再读 s.mailer）—— 热重建换了 mailer
+			// ⚠️ 闭包捕获已 Load 的 m（不是再读 s.Mailer()）—— 热重建换了 mailer
 			// 时，本次发送用**同一个**实例（不会出现"判空时非 nil、发信时已换掉"）。
 			async.GoSafeLabeled("notify-mail", func() { m.SendToUser(userID, title, content) })
 		}
@@ -464,23 +500,24 @@ func (s *Service) CreateForUserSimple(ctx context.Context, userID uint, title, c
 
 // SetMailer 注入邮件发送器（bootstrap 从 notify.smtp 段构建；nil = 禁用）
 //
-// 运行期热重建会调用 ⇒ 必须原子换指针（见 Service.mailer 的说明）。
-func (s *Service) SetMailer(m *SMTPMailer) { s.mailer.Store(m) }
+// 运行期热重建会调用 ⇒ 通过 hotplug.Holder copy-on-write 原子换快照。
+func (s *Service) SetMailer(m *SMTPMailer) {
+	s.updateChannels(func(b *ChannelBundle) { b.Mailer = m })
+}
 
 // Mailer 当前生效的邮件发送器（nil = 未配置）。
 //
 // 暴露给装配点是**故意**的：找回密码需要发信，但 app/user 不该依赖 notify 域。
 // 返回的是当前指针，所以 admin 改 SMTP 设置触发热重建后，取用方读到的就是
 // 新实例（不需要重启，也不需要重新注入）。
-func (s *Service) Mailer() *SMTPMailer { return s.mailer.Load() }
+func (s *Service) Mailer() *SMTPMailer { return s.channelSnapshot().Mailer }
 
 // ==================== Webhook 外部通知渠道 ====================
 
 // SetWebhookURL 注入 Webhook 推送地址（bootstrap 从 notify.webhook.url / PB_WEBHOOK_URL 注入；
 // 空串 = 禁用）。推送失败只记日志，绝不影响站内信主流程。
-func (s *Service) SetWebhookURL(url string) {
-	trimmed := strings.TrimSpace(url)
-	s.webhookURL.Store(&trimmed)
+func (s *Service) SetWebhookURL(u string) {
+	s.updateChannels(func(b *ChannelBundle) { b.WebhookURL = u })
 }
 
 // doPush 执行一次外部推送 POST（fire-and-forget 语义：2xx = 送达，响应体不关心）。
@@ -634,39 +671,15 @@ type BarkConfig struct {
 const defaultTelegramAPIBase = "https://api.telegram.org"
 
 // SetTelegram 注入 Telegram 渠道配置（bootstrap 从 notify.telegram 段构建；
-// nil 或缺任一字段 = 禁用/卸载）。运行期热重建会调用 ⇒ 原子换指针
-// （见 Service.telegramCfg 的说明）。
+// nil 或缺任一字段 = 禁用/卸载）。经 hotplug.Holder copy-on-write 原子换快照。
 func (s *Service) SetTelegram(cfg *TelegramConfig) {
-	if cfg == nil {
-		s.telegramCfg.Store(nil)
-		return
-	}
-	c := *cfg // 整体拷贝（保留 apiBase 测试缝），随后归一化
-	c.BotToken = strings.TrimSpace(c.BotToken)
-	c.ChatID = strings.TrimSpace(c.ChatID)
-	if c.BotToken == "" || c.ChatID == "" {
-		s.telegramCfg.Store(nil) // 缺任一字段 = 未启用
-		return
-	}
-	s.telegramCfg.Store(&c)
+	s.updateChannels(func(b *ChannelBundle) { b.Telegram = cfg })
 }
 
 // SetBark 注入 Bark 渠道配置（bootstrap 从 notify.bark 段构建；
-// nil 或缺任一字段 = 禁用/卸载）。同 SetTelegram 原子换指针。
+// nil 或缺任一字段 = 禁用/卸载）。经 hotplug.Holder copy-on-write 原子换快照。
 func (s *Service) SetBark(cfg *BarkConfig) {
-	if cfg == nil {
-		s.barkCfg.Store(nil)
-		return
-	}
-	c := BarkConfig{
-		ServerURL: strings.TrimSpace(cfg.ServerURL),
-		DeviceKey: strings.TrimSpace(cfg.DeviceKey),
-	}
-	if c.ServerURL == "" || c.DeviceKey == "" {
-		s.barkCfg.Store(nil)
-		return
-	}
-	s.barkCfg.Store(&c)
+	s.updateChannels(func(b *ChannelBundle) { b.Bark = cfg })
 }
 
 // telegramPushURL 拼 Telegram 推送目标（host 固定 api.telegram.org，不可由
@@ -772,11 +785,13 @@ func (s *Service) sendBark(ctx context.Context, cfg *BarkConfig, title, content 
 // 是 `Post "https://api.telegram.org/bot<token>/sendMessage": dial tcp …`
 // ⇒ 原样落进 dispatchExternal 的 "err" 字段 = **明文凭据进日志**。
 //
-// ⇒ 这里剥掉 URL：取 url.Error 的 Op + 内层错误（内层是传输层原因，如
-// "dial tcp …: connect: connection refused"，**不含 URL**）；再对残留的
-// 凭据串做兜底打码（非 url.Error 路径，如服务端错误体里恰好带凭据）。
+// ⇒ 这里先剥掉 URL：取 url.Error 的 Op + 内层错误（内层是传输层原因，如
+// "dial tcp …: connect: connection refused"，**不含 URL**）；残留凭据兜底打码
+// 收编 **guardx/logredact.RedactSecrets**（2026-12-09，oagentkit tier0 单源）：
+// 长秘密优先替换（防短串是长串前缀时留下尾段泄漏）、`***` 字面替换——与原
+// 手搓 Contains/ReplaceAll 行为逐字一致，且上游后续的脱敏纪律自动跟随。
+// 无凭据残留时原样返回 err（错误链/ errors.Is/As 语义不丢）。
 //
-// ⚠️ 剥 URL 后仍保留错误链（%w 包内层错误）⇒ 调用方的 errors.Is/As 语义不丢。
 // redactWebhookURL 脱敏 webhook 目标地址（core#273）：Slack / Discord / 企微等
 // webhook URL 的路径与 query 本身即 bearer 凭据，日志仅保留 scheme://host/***。
 func redactWebhookURL(raw string) string {
@@ -799,10 +814,15 @@ func sanitizePushErr(err error, secret string) error {
 		// url.Error.Error() 带完整 URL ⇒ 只留 Op 与内层错误
 		err = fmt.Errorf("%s: %w", ue.Op, ue.Err)
 	}
-	if secret != "" && strings.Contains(err.Error(), secret) {
-		return errors.New(strings.ReplaceAll(err.Error(), secret, "***"))
+	if secret == "" {
+		return err
 	}
-	return err
+	msg := err.Error()
+	masked := logredact.RedactSecrets(msg, secret)
+	if masked == msg {
+		return err
+	}
+	return errors.New(masked)
 }
 
 // dispatchExternal 外部推送统一出口（2026-11-01 渠道扩展）：向**所有已启用渠道**
@@ -817,9 +837,9 @@ func sanitizePushErr(err error, secret string) error {
 //
 // SMTP 不并入此 fan-out（它是「对登记邮箱补发」语义，见 CreateForUserSimple）。
 func (s *Service) dispatchExternal(ctx context.Context, event string, payload interface{}, title, content string) {
-	hookTarget := s.webhookTarget()
-	tg := s.telegram()
-	br := s.bark()
+	// 单次原子快照读（runtime/hotplug.Holder）：webhook/telegram/bark 恒取自同一代配置，零撕裂。
+	snap := s.channelSnapshot()
+	hookTarget, tg, br := snap.WebhookURL, snap.Telegram, snap.Bark
 	if hookTarget == "" && tg == nil && br == nil {
 		return // 无任何外部渠道：短路（同此前 dispatchWebhook 未配置即返回）
 	}

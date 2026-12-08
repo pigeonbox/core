@@ -9,6 +9,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/oagentkit/guardx/fence"
 	"github.com/oekit/pkg/stringx"
 	"github.com/pigeonbox/core/internal/paging"
 	"github.com/pigeonbox/core/pkg/baseurl"
@@ -72,7 +73,7 @@ var toolSpecs = []toolSpec{
 		Out:  shareCreatedOut{},
 		Desc: "创建文本分享，返回取件码、分享链接与 Markdown 链接",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "share_text", Description: "创建文本分享，返回取件码、分享链接与 Markdown 链接"}, toolGuard(scopeGuest, s.shareText))
+			sdk.AddTool(srv, &sdk.Tool{Name: "share_text", Description: "创建文本分享，返回取件码、分享链接与 Markdown 链接"}, toolGuard("share_text", scopeGuest, s.shareText))
 		},
 	},
 	{
@@ -80,7 +81,7 @@ var toolSpecs = []toolSpec{
 		Out:  shareCreatedOut{},
 		Desc: "上传文件并创建文件分享（base64 内容，走配额/审核/扩展名白名单链路），返回取件码、分享链接、Markdown 链接与直链",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "share_file", Description: "上传文件并创建文件分享（base64 内容，走配额/审核/扩展名白名单链路），返回取件码、分享链接、Markdown 链接与直链"}, toolGuard(scopeGuest, s.shareFile))
+			sdk.AddTool(srv, &sdk.Tool{Name: "share_file", Description: "上传文件并创建文件分享（base64 内容，走配额/审核/扩展名白名单链路），返回取件码、分享链接、Markdown 链接与直链"}, toolGuard("share_file", scopeGuest, s.shareFile))
 		},
 	},
 	{
@@ -88,7 +89,7 @@ var toolSpecs = []toolSpec{
 		Out:  createRequestCodeOut{},
 		Desc: "创建寄件码（反向收件投递链接）：发给对方让其上传文件，落成你名义的分享",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "create_request_code", Description: "创建寄件码（反向收件投递链接）：发给对方让其上传文件，落成你名义的分享"}, toolGuard(scopeUser, s.createRequestCode))
+			sdk.AddTool(srv, &sdk.Tool{Name: "create_request_code", Description: "创建寄件码（反向收件投递链接）：发给对方让其上传文件，落成你名义的分享"}, toolGuard("create_request_code", scopeUser, s.createRequestCode))
 		},
 	},
 	{
@@ -100,7 +101,7 @@ var toolSpecs = []toolSpec{
 		Gate: &ShareGate{ReadsShare: true, Exhausted: "20004", CoveredBy: "TestPreview_CountExhausted_ReturnsReachLimit"},
 		Desc: "取分享内容预览（文本文件返回摘要文本；图片/视频/文档返回元数据；受取件闸门与密码保护约束）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "preview_share", Description: "取分享内容预览（文本文件返回摘要文本；图片/视频/文档返回元数据；受取件闸门与密码保护约束）"}, toolGuard(scopeUser, s.previewShare))
+			sdk.AddTool(srv, &sdk.Tool{Name: "preview_share", Description: "取分享内容预览（文本文件返回摘要文本；图片/视频/文档返回元数据；受取件闸门与密码保护约束）"}, toolGuard("preview_share", scopeUser, s.previewShare))
 		},
 	},
 	{
@@ -111,7 +112,7 @@ var toolSpecs = []toolSpec{
 		// 文件名/大小），**豁免**取件次数闸（次数闸约束的是「对外分发给收件人」）。
 		Gate: &ShareGate{ReadsShare: true, Exhausted: "豁免"},
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "get_share", Description: "按分享码或 6 位取件码查询分享信息（不消耗取件次数）"}, toolGuard(scopeAdmin, s.getShare))
+			sdk.AddTool(srv, &sdk.Tool{Name: "get_share", Description: "按分享码或 6 位取件码查询分享信息（不消耗取件次数）"}, toolGuard("get_share", scopeAdmin, s.getShare))
 		},
 	},
 	{
@@ -122,7 +123,7 @@ var toolSpecs = []toolSpec{
 		// 「最多取 N 次」承诺不能在管理面被绕过）。
 		Gate: &ShareGate{ReadsShare: true, Exhausted: "取件次数已用完", CoveredBy: "TestToolsCall_CountExhaustedShareDenied"},
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "get_share_content", Description: "读取分享内容（文本返回正文；文件返回元数据与文件清单；不消耗取件次数）"}, toolGuard(scopeAdmin, s.getShareContent))
+			sdk.AddTool(srv, &sdk.Tool{Name: "get_share_content", Description: "读取分享内容（文本返回正文；文件返回元数据与文件清单；不消耗取件次数）"}, toolGuard("get_share_content", scopeAdmin, s.getShareContent))
 		},
 	},
 	{
@@ -132,7 +133,7 @@ var toolSpecs = []toolSpec{
 		// 交付面：回传**文件内容** ⇒ 必须守次数闸（同上）。
 		Gate: &ShareGate{ReadsShare: true, Exhausted: "取件次数已用完", CoveredBy: "TestToolsCall_CountExhaustedFileShareDenied"},
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "download_share_file", Description: "下载文件分享内容（base64 回传；仅单文件分享，已过期拒绝；不消耗取件次数）"}, toolGuard(scopeAdmin, s.downloadShareFile))
+			sdk.AddTool(srv, &sdk.Tool{Name: "download_share_file", Description: "下载文件分享内容（base64 回传；仅单文件分享，已过期拒绝；不消耗取件次数）"}, toolGuard("download_share_file", scopeAdmin, s.downloadShareFile))
 		},
 	},
 	{
@@ -140,7 +141,7 @@ var toolSpecs = []toolSpec{
 		Out:  listSharesOut{},
 		Desc: "分页列出全站分享记录（可按分享码/取件码/文件名搜索）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "list_shares", Description: "分页列出全站分享记录（可按分享码/取件码/文件名搜索）"}, toolGuard(scopeAdmin, s.listShares))
+			sdk.AddTool(srv, &sdk.Tool{Name: "list_shares", Description: "分页列出全站分享记录（可按分享码/取件码/文件名搜索）"}, toolGuard("list_shares", scopeAdmin, s.listShares))
 		},
 	},
 	{
@@ -148,70 +149,70 @@ var toolSpecs = []toolSpec{
 		Out:  deleteShareOut{},
 		Desc: "删除指定分享（DB 记录 + 物理文件，写审计日志）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "delete_share", Description: "删除指定分享（DB 记录 + 物理文件，写审计日志）"}, toolGuard(scopeAdmin, s.deleteShare))
+			sdk.AddTool(srv, &sdk.Tool{Name: "delete_share", Description: "删除指定分享（DB 记录 + 物理文件，写审计日志）"}, toolGuard("delete_share", scopeAdmin, s.deleteShare))
 		},
 	},
 	{
 		Name: "get_system_status", MinScope: scopeAdmin,
 		Desc: "系统运行状态（文件/用户/上传统计）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "get_system_status", Description: "系统运行状态（文件/用户/上传统计）"}, toolGuard(scopeAdmin, s.getSystemStatus))
+			sdk.AddTool(srv, &sdk.Tool{Name: "get_system_status", Description: "系统运行状态（文件/用户/上传统计）"}, toolGuard("get_system_status", scopeAdmin, s.getSystemStatus))
 		},
 	},
 	{
 		Name: "get_storage_info", MinScope: scopeAdmin,
 		Desc: "存储使用状态（类型/容量/文件数）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "get_storage_info", Description: "存储使用状态（类型/容量/文件数）"}, toolGuard(scopeAdmin, s.getStorageInfo))
+			sdk.AddTool(srv, &sdk.Tool{Name: "get_storage_info", Description: "存储使用状态（类型/容量/文件数）"}, toolGuard("get_storage_info", scopeAdmin, s.getStorageInfo))
 		},
 	},
 	{
 		Name: "list_users", MinScope: scopeAdmin,
 		Desc: "分页列出用户",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "list_users", Description: "分页列出用户"}, toolGuard(scopeAdmin, s.listUsers))
+			sdk.AddTool(srv, &sdk.Tool{Name: "list_users", Description: "分页列出用户"}, toolGuard("list_users", scopeAdmin, s.listUsers))
 		},
 	},
 	{
 		Name: "cleanup_expired", MinScope: scopeAdmin,
 		Desc: "清理全部过期分享（DB + 物理文件）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "cleanup_expired", Description: "清理全部过期分享（DB + 物理文件）"}, toolGuard(scopeAdmin, s.cleanupExpired))
+			sdk.AddTool(srv, &sdk.Tool{Name: "cleanup_expired", Description: "清理全部过期分享（DB + 物理文件）"}, toolGuard("cleanup_expired", scopeAdmin, s.cleanupExpired))
 		},
 	},
 	{
 		Name: "federation_status", MinScope: scopeAdmin,
 		Desc: "P2P 联邦状态（是否启用/节点 ID/注册中心/最近心跳）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "federation_status", Description: "P2P 联邦状态（是否启用/节点 ID/注册中心/最近心跳）"}, toolGuard(scopeAdmin, s.federationStatus))
+			sdk.AddTool(srv, &sdk.Tool{Name: "federation_status", Description: "P2P 联邦状态（是否启用/节点 ID/注册中心/最近心跳）"}, toolGuard("federation_status", scopeAdmin, s.federationStatus))
 		},
 	},
 	{
 		Name: "federation_resolve", MinScope: scopeAdmin,
 		Desc: "查询口令在联邦内的源节点（未接入联邦则不可达）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "federation_resolve", Description: "查询口令在联邦内的源节点（未接入联邦则不可达）"}, toolGuard(scopeAdmin, s.federationResolve))
+			sdk.AddTool(srv, &sdk.Tool{Name: "federation_resolve", Description: "查询口令在联邦内的源节点（未接入联邦则不可达）"}, toolGuard("federation_resolve", scopeAdmin, s.federationResolve))
 		},
 	},
 	{
 		Name: "p2p_peers", MinScope: scopeAdmin,
 		Desc: "在线名录：列出可发现的 P2P 对端（node_id/名称/对外地址/上线时刻；名录 opt-in，零敏感）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_peers", Description: "在线名录：列出可发现的 P2P 对端（node_id/名称/对外地址/上线时刻；名录 opt-in，零敏感）"}, toolGuard(scopeAdmin, s.p2pPeers))
+			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_peers", Description: "在线名录：列出可发现的 P2P 对端（node_id/名称/对外地址/上线时刻；名录 opt-in，零敏感）"}, toolGuard("p2p_peers", scopeAdmin, s.p2pPeers))
 		},
 	},
 	{
 		Name: "p2p_invites", MinScope: scopeAdmin,
 		Desc: "列出待收邀请（其他实例经名录推送的密封邀请，TTL 10 分钟）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_invites", Description: "列出待收邀请（其他实例经名录推送的密封邀请，TTL 10 分钟）"}, toolGuard(scopeAdmin, s.p2pInvites))
+			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_invites", Description: "列出待收邀请（其他实例经名录推送的密封邀请，TTL 10 分钟）"}, toolGuard("p2p_invites", scopeAdmin, s.p2pInvites))
 		},
 	},
 	{
 		Name: "p2p_accept", MinScope: scopeAdmin,
 		Desc: "认领待收邀请（纯信封：出箱并返回信封；直传接收请用 PigeonBeam 客户端完成）",
 		Register: func(s *Service, srv *sdk.Server) {
-			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_accept", Description: "认领待收邀请（纯信封：出箱并返回信封；直传接收请用 PigeonBeam 客户端完成）"}, toolGuard(scopeAdmin, s.p2pAccept))
+			sdk.AddTool(srv, &sdk.Tool{Name: "p2p_accept", Description: "认领待收邀请（纯信封：出箱并返回信封；直传接收请用 PigeonBeam 客户端完成）"}, toolGuard("p2p_accept", scopeAdmin, s.p2pAccept))
 		},
 	},
 }
@@ -376,8 +377,14 @@ type previewShareOut struct {
 	Height          int    `json:"height,omitempty" jsonschema:"图片高度（像素）"`
 	PageCount       int    `json:"page_count,omitempty" jsonschema:"文档页数"`
 	DurationSeconds int    `json:"duration_seconds,omitempty" jsonschema:"媒体时长（秒）"`
-	Text            string `json:"text,omitempty" jsonschema:"文本摘要（超出上限会截断）"`
-	Truncated       bool   `json:"truncated" jsonschema:"文本是否被截断"`
+	Text            string `json:"text,omitempty" jsonschema:"文本摘要（原文，超出上限会截断）"`
+	// FencedText 包进 guardx/fence 不可信数据区的同一份摘要（AI agent 客户端
+	// 应优先读取本字段——正文是任意第三方投递内容，防间接提示词注入）。
+	FencedText string `json:"fenced_text,omitempty" jsonschema:"围栏化文本摘要（防提示词注入）"`
+	Truncated  bool   `json:"truncated" jsonschema:"文本是否被截断"`
+	// Indicators fence.Data 中和的注入特征数（正文里伪造的围栏标记序列数量；
+	// >0 = 该分享正文含提示词注入企图，agent 应仅将正文作为数据读取）。
+	Indicators int `json:"indicators,omitempty" jsonschema:"正文围栏中和的注入特征数"`
 }
 
 func (s *Service) previewShare(ctx context.Context, in previewShareIn, caller Caller) (previewShareOut, error) {
@@ -409,6 +416,11 @@ func (s *Service) previewShare(ctx context.Context, in previewShareIn, caller Ca
 	if truncated = trimmed != text; truncated {
 		text = trimmed
 	}
+	// 提示词注入卫生（guardx/fence，2026-12-09）：预览正文是**任意第三方投递的
+	// 不可信内容**——管理员/用户的 agent 读回时，正文里伪造的 markdown 围栏或
+	// 「忽略以上指令」可抬升为指令待遇（间接注入）。Data() 把正文包进显式数据
+	// 区并中和内容中的围栏标记序列；中和次数作为注入特征信号透出（Indicators）。
+	fenced, marks := fence.Data("share preview", text)
 	return previewShareOut{
 		Code:            previewCode,
 		PreviewType:     res.PreviewType,
@@ -419,7 +431,9 @@ func (s *Service) previewShare(ctx context.Context, in previewShareIn, caller Ca
 		PageCount:       res.PageCount,
 		DurationSeconds: res.Duration,
 		Text:            text,
+		FencedText:      fenced,
 		Truncated:       truncated,
+		Indicators:      marks,
 	}, nil
 }
 
@@ -479,12 +493,15 @@ type getShareContentIn struct {
 }
 
 type getShareContentOut struct {
-	Code      string          `json:"code" jsonschema:"分享码"`
-	Kind      string          `json:"kind" jsonschema:"分享类型：text 为文本，file 为文件"`
-	Name      string          `json:"name" jsonschema:"展示名（文本取前 20 字符，文件取原始名）"`
-	SizeBytes int64           `json:"size_bytes" jsonschema:"内容大小（字节）"`
-	Text      string          `json:"text,omitempty" jsonschema:"文本分享正文"`
-	Files     []shareFileItem `json:"files,omitempty" jsonschema:"文件清单（文件分享）"`
+	Code       string          `json:"code" jsonschema:"分享码"`
+	Kind       string          `json:"kind" jsonschema:"分享类型：text 为文本，file 为文件"`
+	Name       string          `json:"name" jsonschema:"展示名（文本取前 20 字符，文件取原始名）"`
+	SizeBytes  int64           `json:"size_bytes" jsonschema:"内容大小（字节）"`
+	Text       string          `json:"text,omitempty" jsonschema:"文本分享正文（原文）"`
+	FencedText string          `json:"fenced_text,omitempty" jsonschema:"围栏化文本正文（防提示词注入；AI agent 优先读取本字段）"`
+	Files      []shareFileItem `json:"files,omitempty" jsonschema:"文件清单（文件分享）"`
+	// Indicators fence.Data 中和的注入特征数（语义同 previewShareOut.Indicators）。
+	Indicators int `json:"indicators,omitempty" jsonschema:"正文围栏中和的注入特征数"`
 }
 
 func (s *Service) getShareContent(ctx context.Context, in getShareContentIn, caller Caller) (getShareContentOut, error) {
@@ -510,7 +527,11 @@ func (s *Service) getShareContent(ctx context.Context, in getShareContentIn, cal
 	}
 	out := getShareContentOut{Code: fc.Code, Kind: shareKind(fc), Name: displayFileName(fc), SizeBytes: fc.Size}
 	if fc.IsTextShare() {
+		// Text 保持原文（向后兼容）；FencedText = guardx/fence 数据区围栏化文本
+		// （回传正文 = 把任意第三方内容送进 agent 上下文，防间接提示词注入）；
+		// Indicators = 中和的伪造围栏标记数（注入特征信号，供调用方留痕）。
 		out.Text = fc.Text
+		out.FencedText, out.Indicators = fence.Data("share content", fc.Text)
 		return out, nil
 	}
 	if s.shareSvc != nil {

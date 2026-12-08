@@ -527,9 +527,11 @@ func applyNotifyConfig(target *notifyAppService.Service, cfg *conf.NotifyConfig)
 	if cfg == nil {
 		return
 	}
-	target.SetWebhookURL(cfg.WebhookURL)
+	bundle := notifyAppService.ChannelBundle{
+		WebhookURL: cfg.WebhookURL,
+	}
 	if cfg.SMTP.Host != "" {
-		target.SetMailer(notifyAppService.NewSMTPMailer(
+		bundle.Mailer = notifyAppService.NewSMTPMailer(
 			cfg.SMTP.Host,
 			cfg.SMTP.Port,
 			cfg.SMTP.Username,
@@ -537,31 +539,27 @@ func applyNotifyConfig(target *notifyAppService.Service, cfg *conf.NotifyConfig)
 			cfg.SMTP.From,
 			cfg.SMTP.TLSMode,
 			userEmailLookup{},
-		))
+		)
 		logger.Info("SMTP mail notifications enabled", zap.String("host", cfg.SMTP.Host))
-	} else {
-		target.SetMailer(nil)
 	}
 	// Telegram / Bark 外部推送渠道（2026-11-01）：配置缺任一字段 = 卸载（置 nil），
 	// 渠道内部对出站 URL 发送前复跑 SSRF 校验（见 notify.sendTelegram/sendBark）。
 	if cfg.Telegram.BotToken != "" && cfg.Telegram.ChatID != "" {
-		target.SetTelegram(&notifyAppService.TelegramConfig{
+		bundle.Telegram = &notifyAppService.TelegramConfig{
 			BotToken: cfg.Telegram.BotToken,
 			ChatID:   cfg.Telegram.ChatID,
-		})
+		}
 		logger.Info("Telegram push notifications enabled", zap.String("chat_id", cfg.Telegram.ChatID))
-	} else {
-		target.SetTelegram(nil)
 	}
 	if cfg.Bark.ServerURL != "" && cfg.Bark.DeviceKey != "" {
-		target.SetBark(&notifyAppService.BarkConfig{
+		bundle.Bark = &notifyAppService.BarkConfig{
 			ServerURL: cfg.Bark.ServerURL,
 			DeviceKey: cfg.Bark.DeviceKey,
-		})
+		}
 		logger.Info("Bark push notifications enabled", zap.String("server_url", cfg.Bark.ServerURL))
-	} else {
-		target.SetBark(nil)
 	}
+	// 单次原子快照整包切换（oagentkit/runtime/hotplug.Holder）：并发推送永不见半新半旧组合。
+	target.ApplyChannels(bundle)
 }
 
 // getBootstrapStorageService bootstrap 用的 storage 单例。

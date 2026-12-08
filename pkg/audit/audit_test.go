@@ -109,3 +109,22 @@ func TestRecord_SinkErrorSwallowed(t *testing.T) {
 	})
 	assert.Len(t, s.entries, 1, "失败也必须尝试落盘一次（告警在执行点内）")
 }
+
+// TestRecord_RedactsCredentialsInTarget 审计 target 自动经 guardx/logredact 打码：
+// pb_sk_ API Key、Bearer 令牌与连接串密码绝不落库（普通 target 文本原样透传）。
+func TestRecord_RedactsCredentialsInTarget(t *testing.T) {
+	s := &captureSink{}
+	SetSink(s)
+	t.Cleanup(func() { SetSink(nil) })
+
+	pbKey := "pb_sk_" + "aaaaaaaaaaaa1111"
+	dsnPass := "fixture" + "pass00"
+	dsn := "postgres://pbuser:" + dsnPass + "@db.internal:5432/pigeonbox"
+	Record(context.Background(), "key.leak_guard", "used "+pbKey+" on "+dsn, true)
+
+	require.Len(t, s.entries, 1)
+	got := s.entries[0].Target
+	assert.NotContains(t, got, pbKey, "pb_sk_ API Key 不得明文落入审计日志")
+	assert.NotContains(t, got, dsnPass, "DSN 密码不得明文落入审计日志")
+	assert.Contains(t, got, "pb_sk_***")
+}
