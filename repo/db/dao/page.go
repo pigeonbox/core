@@ -70,3 +70,19 @@ func EscapeLike(s string) string {
 func LikeContains(s string) (string, string) {
 	return "%" + EscapeLike(s) + "%", `ESCAPE '\'`
 }
+
+// LikeAny 构造多列 OR LIKE 条件，并在每一个 LIKE 分支后附加 ESCAPE '\'（core#265）。
+//
+// SQLite 没有默认的 LIKE 转义符，且 ESCAPE 子句在语法上只修饰紧邻的单个 LIKE；
+// 此前只在整条 OR 链末尾挂一个 ESCAPE '\'，导致除最后一列外其余分支把 `\_` / `\%`
+// 中的反斜杠当作字面量，搜索含下划线或百分号的用户名/邮箱/文件名全部误判无结果。
+func LikeAny(cols []string, search string) (string, []interface{}) {
+	pattern, esc := LikeContains(search)
+	parts := make([]string, len(cols))
+	args := make([]interface{}, len(cols))
+	for i, col := range cols {
+		parts[i] = col + " LIKE ? " + esc
+		args[i] = pattern
+	}
+	return strings.Join(parts, " OR "), args
+}

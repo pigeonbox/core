@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -75,6 +76,11 @@ type Service struct {
 	// chanTestSenders 渠道测试发送分发表（core#122；见 channeltest.go）。
 	// 构造期装配一次后只读，无并发写 ⇒ 无需原子持有。
 	chanTestSenders map[string]channelTestSender
+
+	// p2pInviteMu / p2pInviteSent 按邀请码做窗口去重（core#269），
+	// 防止重复投递同一邀请持续外推垃圾到管理员 Telegram/Bark/Webhook。
+	p2pInviteMu   sync.Mutex
+	p2pInviteSent map[string]time.Time
 }
 
 // webhookTarget 当前生效的 Webhook 地址（空串 = 禁用）。
@@ -539,9 +545,37 @@ func (s *Service) EmitShareFlagged(code, reason, ownerIP string) {
 	s.dispatchExternal(context.Background(), "share.flagged", payload, title, content)
 }
 
+const p2pInviteNotifyDedupeWindow = 10 * time.Minute
+
+// allowP2PInvitePush 检查邀请码在去重窗口内是否已推送过（core#269）。
+func (s *Service) allowP2PInvitePush(code string, now time.Time) bool {
+	if code == "" {
+		return true
+	}
+	s.p2pInviteMu.Lock()
+	defer s.p2pInviteMu.Unlock()
+	if s.p2pInviteSent == nil {
+		s.p2pInviteSent = make(map[string]time.Time)
+	}
+	// 惰性清理过期键，避免 map 无限增长
+	for k, exp := range s.p2pInviteSent {
+		if !now.Before(exp) {
+			delete(s.p2pInviteSent, k)
+		}
+	}
+	if exp, exists := s.p2pInviteSent[code]; exists && now.Before(exp) {
+		return false
+	}
+	s.p2pInviteSent[code] = now.Add(p2pInviteNotifyDedupeWindow)
+	return true
+}
+
 // EmitP2pInvite 设备直传邀请到达外部推送（P3；best-effort，未配置任何渠道即短路）。
 // 邀请面向 admin（收件箱在管理页轮询呈现），此事件供运维侧及时感知。
 func (s *Service) EmitP2pInvite(fromName, code, note string) {
+	if !s.allowP2PInvitePush(code, time.Now()) {
+		return
+	}
 	codeHint := code + "-****-****"
 	if len(code) >= 4 {
 		codeHint = code[:4] + "-****-****" // 口令 bearer 不落明文
@@ -743,6 +777,19 @@ func (s *Service) sendBark(ctx context.Context, cfg *BarkConfig, title, content 
 // 凭据串做兜底打码（非 url.Error 路径，如服务端错误体里恰好带凭据）。
 //
 // ⚠️ 剥 URL 后仍保留错误链（%w 包内层错误）⇒ 调用方的 errors.Is/As 语义不丢。
+// redactWebhookURL 脱敏 webhook 目标地址（core#273）：Slack / Discord / 企微等
+// webhook URL 的路径与 query 本身即 bearer 凭据，日志仅保留 scheme://host/***。
+func redactWebhookURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "<redacted>"
+	}
+	if u.Scheme != "" {
+		return u.Scheme + "://" + u.Host + "/***"
+	}
+	return u.Host + "/***"
+}
+
 func sanitizePushErr(err error, secret string) error {
 	if err == nil {
 		return nil
@@ -792,7 +839,8 @@ func (s *Service) dispatchExternal(ctx context.Context, event string, payload in
 	if hookBody != nil {
 		async.GoSafeLabeled("notify-webhook", func() {
 			if err := s.sendWebhook(pushCtx, event, hookBody); err != nil {
-				logger.CtxWarn(pushCtx, "webhook push failed", "url", hookTarget, "err", err)
+				// core#273：webhook URL 含路径/查询凭据，日志仅打印脱敏后的 scheme://host/***
+				logger.CtxWarn(pushCtx, "webhook push failed", "target", redactWebhookURL(hookTarget), "err", sanitizePushErr(err, hookTarget))
 			}
 		})
 	}

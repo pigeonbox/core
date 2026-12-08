@@ -164,6 +164,19 @@ func ChunkUploadInit(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	// 次数型下界（core#262）：无论是否命中秒传，count + 0/负数在 init 入口即拒绝，
+	// 防止秒传命中直接落成 expired_count=-1（无限次）或未命中等到 Complete 才报错。
+	if req.ExpireStyle != nil && *req.ExpireStyle != "" {
+		ev := 1
+		if req.ExpireValue != nil {
+			ev = int(*req.ExpireValue)
+		}
+		if err := utils.CheckCountExpireValue(*req.ExpireStyle, ev); err != nil {
+			resp.NewErrorWithMessage(c, errcode.CodeInvalidParam, err.Error())
+			return
+		}
+	}
+
 	// 秒传快速通道（2026-10-12，D1=A 同用户内 + 建新分享语义，与 presign 对齐）：
 	// 命中调用者自己历史同 hash+size 文件 → 按**本次元数据**建新分享（名称/过期/
 	// 密码生效，引用既有对象免传分片）。携带 expire_style 即启用（元数据显式
@@ -765,6 +778,11 @@ func ChunkUploadComplete(ctx context.Context, c *app.RequestContext) {
 
 	// 计算过期时间
 	if err := utils.CheckExpireStyleAllowed(req.ExpireStyle); err != nil {
+		resp.NewErrorWithMessage(c, errcode.CodeInvalidParam, err.Error())
+		return
+	}
+	// 次数型下界（core#262）：count + 0/负数显式拒绝，禁止经 CalculateExpireCount 静默归一为无限次。
+	if err := utils.CheckCountExpireValue(req.ExpireStyle, int(req.ExpireValue)); err != nil {
 		resp.NewErrorWithMessage(c, errcode.CodeInvalidParam, err.Error())
 		return
 	}

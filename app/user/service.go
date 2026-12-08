@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oekit/authx/uidgen"
@@ -12,6 +13,7 @@ import (
 	"github.com/pigeonbox/contracts/errcode"
 	usermodel "github.com/pigeonbox/contracts/gen/user"
 	"github.com/pigeonbox/core/conf"
+	"github.com/pigeonbox/core/pkg/authz"
 	pkgerrors "github.com/pigeonbox/core/pkg/errors"
 	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/pkg/middleware"
@@ -49,10 +51,12 @@ type Mailer interface {
 }
 
 type CreateUserReq struct {
-	Username string
-	Email    string
-	Password string
-	Nickname string
+	Username        string
+	Email           string
+	Password        string
+	Nickname        string
+	Role            string // 可选（管理端创建指定 admin/user；空默认 user，core#270）
+	MaxStorageQuota int64  // 可选（管理端创建指定存储配额 >0；<=0 默认 0，core#270）
 }
 
 type UpdateUserReq struct {
@@ -87,6 +91,9 @@ type Service struct {
 	mailer      Mailer
 	// baseURL 站级对外地址（拼找回链接）；空则退回 conf.Server.BaseURL。
 	baseURL string
+	// resetThrottleMu / resetLastSent 找回密码按用户/邮箱节流（core#269：同一邮箱窗口内仅发一封）。
+	resetThrottleMu sync.Mutex
+	resetLastSent   map[uint]time.Time
 }
 
 func NewService(gormDB *gorm.DB) *Service {
@@ -179,6 +186,11 @@ func (s *Service) Create(ctx context.Context, req *CreateUserReq) (*model.UserRe
 		}
 	}
 
+	// 口令策略统一收口（core#259）：注册、改密、找回密码与 /setup / PB_ADMIN_PASSWORD 同口径。
+	if err := utils.ValidatePassword(req.Password, req.Username); err != nil {
+		return nil, pkgerrors.BadRequest(err.Error())
+	}
+
 	existing, err := s.repo.GetByUsername(ctx, req.Username)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -200,13 +212,23 @@ func (s *Service) Create(ctx context.Context, req *CreateUserReq) (*model.UserRe
 		return nil, err
 	}
 
+	role := "user"
+	if authz.AnyRoleSatisfies(req.Role, "admin", "user") {
+		role = req.Role
+	}
+	var quota int64
+	if req.MaxStorageQuota > 0 {
+		quota = req.MaxStorageQuota
+	}
+
 	user := &model.User{
-		Username:     req.Username,
-		Email:        req.Email,
-		PasswordHash: string(hashedPassword),
-		Nickname:     req.Nickname,
-		Status:       "active",
-		Role:         "user",
+		Username:        req.Username,
+		Email:           req.Email,
+		PasswordHash:    string(hashedPassword),
+		Nickname:        req.Nickname,
+		Status:          "active",
+		Role:            role,
+		MaxStorageQuota: quota,
 	}
 
 	if err := s.repo.Create(ctx, user); err != nil {
@@ -331,6 +353,9 @@ func (s *Service) ChangePassword(ctx context.Context, userID uint, oldPassword, 
 	// 验证旧密码
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(oldPassword)); err != nil {
 		return errParam("旧密码错误")
+	}
+	if err := utils.ValidatePassword(newPassword, user.Username); err != nil {
+		return errParam(err.Error())
 	}
 
 	// 生成新密码哈希
@@ -688,13 +713,13 @@ func (s *Service) GetUserFiles(ctx context.Context, userID uint, page, pageSize 
 			Size:         file.Size,
 			ExpiredCount: int32(file.ExpiredCount),
 			UsedCount:    int32(file.UsedCount),
-			CreatedAt:    file.CreatedAt.Format("2006-01-02 15:04:05"),
-			UpdatedAt:    file.UpdatedAt.Format("2006-01-02 15:04:05"),
+			CreatedAt:    file.CreatedAt.Format(time.RFC3339),
+			UpdatedAt:    file.UpdatedAt.Format(time.RFC3339),
 		}
 
-		// 格式化过期时间
+		// 格式化过期时间（带时区偏移，避免容器 UTC + 浏览器 UTC+8 跨区错位，frontend-core#152）
 		if file.ExpiredAt != nil {
-			fileItems[i].ExpiredAt = file.ExpiredAt.Format("2006-01-02 15:04:05")
+			fileItems[i].ExpiredAt = file.ExpiredAt.Format(time.RFC3339)
 		}
 	}
 

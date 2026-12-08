@@ -121,6 +121,8 @@ var authzSites = map[string]authzSite{
 		Markers: []authzMarker{{Sub: "authz.OwnedByUser(", Min: 1}, {Sub: "authz.OwnedByIP(", Min: 1}}},
 	"分片会话三通道归属": {File: "app/chunk/token.go",
 		Markers: []authzMarker{{Sub: "authz.OwnedByUser(", Min: 3}, {Sub: "authz.OwnedByIP(", Min: 2}}},
+	"用户创建初始角色白名单": {File: "app/user/service.go",
+		Markers: []authzMarker{{Sub: "authz.AnyRoleSatisfies(", Min: 1}}},
 }
 
 // authzBareRes 裸判定扫描标记（层②）。

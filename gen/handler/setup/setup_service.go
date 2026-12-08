@@ -253,8 +253,8 @@ func validateInitializeRequest(req *setupmodel.InitializeReq) error {
 	if len(req.AdminUsername) < 3 {
 		return errors.New("用户名长度至少3个字符")
 	}
-	if len(req.AdminPassword) < 6 {
-		return errors.New("密码长度至少6个字符")
+	if err := utils.ValidatePassword(req.AdminPassword, req.AdminUsername); err != nil {
+		return err
 	}
 	if req.AdminEmail == "" || len(req.AdminEmail) < 5 {
 		return errors.New("邮箱格式无效")

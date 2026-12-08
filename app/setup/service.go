@@ -79,6 +79,11 @@ func (s *Service) InitializeSystem(ctx context.Context, req *InitializeSystemReq
 		}
 	}
 
+	// 口令策略统一收口（core#259）：服务层同样兜底校验，禁止弱口令/过短口令入库。
+	if err := utils.ValidatePassword(req.AdminPassword, req.AdminUsername); err != nil {
+		return pkgerrors.BadRequest(err.Error())
+	}
+
 	// 检查用户名是否已存在
 	if user, _ := s.userRepo.GetByUsername(ctx, req.AdminUsername); user != nil {
 		return ErrAdminUsernameExists

@@ -74,6 +74,9 @@ func newS3Driver(opts map[string]string) (*s3Driver, error) {
 		Secure:       useSSL,
 		Region:       opts["region"],
 		BucketLookup: lookup,
+		// core#272：S3 系后端接拨号期 SSRF 复判（与 webdav/azblob/onedrive/hdfs 同源），
+		// 消除保存期校验与连接期 DNS 解析之间的 rebinding 窗口。
+		Transport: newSSRFGuardedTransport(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("s3: new client: %w", err)

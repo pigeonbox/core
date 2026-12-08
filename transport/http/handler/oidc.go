@@ -16,6 +16,7 @@ import (
 	oidcApp "github.com/pigeonbox/core/app/oidc"
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/auth"
+	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/pkg/middleware"
 )
 
@@ -131,7 +132,9 @@ func OIDCLogin(ctx context.Context, c *app.RequestContext) {
 	baseURL := getOIDCBaseURL()
 	loginURL, err := svc.LoginURL(ctx, baseURL, nonce)
 	if err != nil {
-		c.JSON(consts.StatusBadGateway, map[string]interface{}{"code": errcode.CodeUnavailable, "message": err.Error()})
+		// core#273：不向匿名调用方回显 IdP issuer/端点 URL 及底层网络错误原文。
+		logger.CtxWarn(ctx, "OIDC login URL discovery failed", "err", err)
+		c.JSON(consts.StatusBadGateway, map[string]interface{}{"code": errcode.CodeUnavailable, "message": "OIDC 身份提供方暂不可用，请稍后重试"})
 		return
 	}
 	setOIDCNonceCookie(c, nonce)

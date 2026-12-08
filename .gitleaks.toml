@@ -61,3 +61,11 @@ description = "OIDC secret 持有器测试哨兵（非真实凭据）"
 regexes = [
   '''oidc-secret-marker-9f2b''',
 ]
+
+# 内联 64 位 hex 密钥（hub#527 ③ 跨仓同步）：补齐 gitleaks 默认规则对跨行 64 位 hex JWT/凭据的盲区。
+[[rules]]
+id = "pigeonbox-inline-hex-secret"
+description = "密钥关键词（可跨行）后 60 字符内的 64 位 hex 密钥"
+regex = '''(?is)(?:secret|password|passwd|token|api[_-]?key|private[_-]?key|jwt)["']?.{0,60}?([a-f0-9]{64})'''
+secretGroup = 1
+tags = ["hex", "secret", "jwt"]

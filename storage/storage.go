@@ -184,7 +184,7 @@ func (s *StorageService) current() (*StorageConfig, *opendal.Operator) {
 // 哈希写入 result.FileHash——这是秒传（按哈希秒传）与完整性的地基。
 func (s *StorageService) SaveFile(ctx context.Context, file *multipart.FileHeader, savePath string) (*FileOperationResult, error) {
 	startTime := time.Now()
-	cfg, op := s.current()
+	_, op := s.current()
 
 	src, err := file.Open()
 	if err != nil {
@@ -203,7 +203,11 @@ func (s *StorageService) SaveFile(ctx context.Context, file *multipart.FileHeade
 		}
 		written = file.Size
 	} else {
-		fullPath := filepath.Join(cfg.DataPath, savePath)
+		// core#272：本地写入路径统一经 localContain 校验，补齐防御纵深。
+		fullPath, err := s.localContain(savePath)
+		if err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
 			return nil, fmt.Errorf("创建目录失败: %w", err)
 		}
@@ -283,7 +287,7 @@ func (s *StorageService) SaveBytes(ctx context.Context, savePath string, data []
 func (s *StorageService) DeleteFile(ctx context.Context, filePath string) error {
 	_, op := s.current()
 	if !s.FileExists(ctx, filePath) {
-		return fmt.Errorf("文件不存在")
+		return fmt.Errorf("文件不存在: %w", os.ErrNotExist)
 	}
 	if op != nil {
 		return op.Delete(ctx, filePath)

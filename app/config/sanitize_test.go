@@ -393,8 +393,8 @@ func TestUpdateConfig_PeerTokenMaskByURL(t *testing.T) {
 
 	require.NoError(t, svc.UpdateConfig(ctx, &SystemConfig{P2P: &P2PSection{Federation: &conf.FederationConfig{
 		DeliveryPeers: []conf.FederationDeliveryPeer{
-			{URL: "https://peer-a.example.com", Token: "tok-a", Name: "A"},
-			{URL: "https://peer-b.example.com", Token: "tok-b", Name: "B"},
+			{URL: "https://peer-a.example.com", Token: "shared-peer-a", Name: "A"},
+			{URL: "https://peer-b.example.com", Token: "shared-peer-b", Name: "B"},
 		},
 	}}}))
 
@@ -406,8 +406,8 @@ func TestUpdateConfig_PeerTokenMaskByURL(t *testing.T) {
 	require.NoError(t, err)
 	peers := got.P2P.Federation.DeliveryPeers
 	require.Len(t, peers, 2)
-	assert.Equal(t, "tok-b", peers[0].Token, "按 URL 匹配：B 对端不得拿到 A 的口令")
-	assert.Equal(t, "tok-a", peers[1].Token)
+	assert.Equal(t, "shared-peer-b", peers[0].Token, "按 URL 匹配：B 对端不得拿到 A 的口令")
+	assert.Equal(t, "shared-peer-a", peers[1].Token)
 
 	// 新增对端只回传掩码（无可还原的现值）⇒ 显式失败，不落库。
 	err = svc.UpdateConfigJSON(ctx, []byte(`{"p2p":{"federation":{"delivery_peers":[

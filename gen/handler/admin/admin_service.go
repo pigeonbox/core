@@ -105,7 +105,8 @@ func AdminLogin(ctx context.Context, c *app.RequestContext) {
 		Data: &admin.AdminLoginData{
 			Token:     token,
 			TokenType: "Bearer",
-			ExpiresIn: 24 * 60 * 60, // 24小时
+			// core#270：与会话 Cookie 及 JWT exp 保持一致（不再写死 24h）。
+			ExpiresIn: int64(auth.SessionExpiry().Seconds()),
 		},
 	}
 

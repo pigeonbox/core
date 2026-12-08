@@ -29,6 +29,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/pigeonbox/contracts/errcode"
 	"github.com/pigeonbox/core/internal/dblock"
 	"github.com/pigeonbox/core/internal/uploadlock"
 	"github.com/pigeonbox/core/pkg/baseurl"
@@ -133,7 +134,64 @@ type Service struct {
 	// repo/db.DLock，MySQL GET_LOCK / PG advisory lock / sqlite 进程条纹方言
 	// 分派）。nil = 未装配（单测/旧装配）⇒ 退化为单副本语义（进程锁仍在）。
 	crossGate CrossReplicaGate
+	// moderator 内容审核窄接口（core#263）：匿名取件码绑定路径不经 CreateShare，
+	// 必须在 BindFilePath 之前执行文件扫描（含 ClamAV strict 模式），避免绕过审核。
+	moderator FileModerator
+	// flagEmitter 审核命中待审（pending_review）告警广播（与 share 域同源）。
+	flagEmitter FlagEventEmitter
 }
+
+// ModerationVerdict 消费侧审核结论枚举（与 app/moderation.Verdict 语义一一对应；
+// 窄定义保持 app/presign 不跨领域 import app/moderation）。
+type ModerationVerdict int
+
+const (
+	ModerationAllow ModerationVerdict = iota
+	ModerationReject
+	ModerationPending
+	ModerationScanUnavailable
+)
+
+// FileModerationMeta 文件审核入参窄视图。
+type FileModerationMeta struct {
+	Code        string
+	FileName    string
+	ContentType string
+	Size        int64
+	OwnerIP     string
+	UserID      *uint
+	UploadID    string
+	Channel     string
+	StoragePath string
+}
+
+// FileModerator 文件内容审核窄接口（bootstrap 用适配器桥接 app/moderation.Moderator）。
+type FileModerator interface {
+	InspectFile(ctx context.Context, meta FileModerationMeta) ModerationVerdict
+}
+
+// FlagEventEmitter 内容审核待审事件告警发射器。
+type FlagEventEmitter interface {
+	EmitShareFlagged(code, reason, ownerIP string)
+}
+
+// ContentRejectedError 内容审核拒收错误（与 share.ContentRejectedError 同错误码 30013）。
+type ContentRejectedError struct{}
+
+func (e *ContentRejectedError) Error() string { return "内容未通过安全审核，禁止分享" }
+func (e *ContentRejectedError) ErrCode() int  { return errcode.CodeContentRejected }
+
+// ScanUnavailableError ClamAV strict 模式扫描不可用错误（与 share.ScanUnavailableError 同码 30013）。
+type ScanUnavailableError struct{}
+
+func (e *ScanUnavailableError) Error() string { return "病毒扫描暂不可用，请稍后重试" }
+func (e *ScanUnavailableError) ErrCode() int  { return errcode.CodeContentRejected }
+
+// SetModerator 注入内容审核器（bootstrap 接线，core#263）。
+func (s *Service) SetModerator(m FileModerator) { s.moderator = m }
+
+// SetFlagEventEmitter 注入待审告警发射器（bootstrap 接线，core#263）。
+func (s *Service) SetFlagEventEmitter(e FlagEventEmitter) { s.flagEmitter = e }
 
 // CrossReplicaGate 跨副本命名互斥闸（core#191）。窄接口：repo/db.DLock 以同
 // 签名满足；测试可注入桩。
@@ -679,8 +737,69 @@ func (s *Service) createShareRecord(ctx context.Context, meta *InitMeta, ownerIP
 		if err != nil {
 			return "", "", "", "", fmt.Errorf("取件码绑定失败: %w", err)
 		}
+		// 内容审核（core#263）：绑定路径不经过 CreateShare，必须在 BindFilePath 前
+		// 执行文件审核（含 ClamAV 与 strict fail-closed），否则陌生人投递将绕过扫描。
+		needPending := false
+		if s.moderator != nil {
+			var uidPtr *uint
+			if meta.UserID != 0 {
+				uid := meta.UserID
+				uidPtr = &uid
+			}
+			verdict := s.moderator.InspectFile(ctx, FileModerationMeta{
+				Code:        shareCode,
+				FileName:    meta.FileName,
+				ContentType: meta.ContentType,
+				Size:        meta.FileSize,
+				OwnerIP:     ownerIP,
+				UserID:      uidPtr,
+				UploadID:    meta.UploadID,
+				Channel:     "presign_pickup",
+				StoragePath: meta.ObjectKey,
+			})
+			switch verdict {
+			case ModerationScanUnavailable:
+				if s.storage != nil {
+					_ = s.storage.DeleteFile(ctx, meta.ObjectKey)
+				}
+				s.rdb.Del(ctx, fmt.Sprintf(keyUploadMeta, meta.UploadID))
+				s.blobAdvance(ctx, meta.ObjectKey, model.BlobAborted)
+				return "", "", "", "", &ScanUnavailableError{}
+			case ModerationReject:
+				if s.storage != nil {
+					_ = s.storage.DeleteFile(ctx, meta.ObjectKey)
+				}
+				s.rdb.Del(ctx, fmt.Sprintf(keyUploadMeta, meta.UploadID))
+				s.blobAdvance(ctx, meta.ObjectKey, model.BlobAborted)
+				return "", "", "", "", &ContentRejectedError{}
+			case ModerationPending:
+				needPending = true
+			}
+		}
 		if err := s.pickupBinder.BindFilePath(ctx, shareCode, meta.ObjectKey, meta.FileSize, meta.Note); err != nil {
 			return "", "", "", "", fmt.Errorf("占位分享回填失败: %w", err)
+		}
+		if needPending {
+			// pending 处置（fail-closed，与 share.applyPending 同口径）：置 pending_review
+			// 失败回退 blocked，回退也失败删记录拒收。
+			if s.fileCodeRepo == nil {
+				return "", "", "", "", &ContentRejectedError{}
+			}
+			fc, ferr := s.fileCodeRepo.GetByCode(ctx, shareCode)
+			if ferr != nil || fc == nil {
+				return "", "", "", "", &ContentRejectedError{}
+			}
+			if _, serr := s.fileCodeRepo.UpdateStatusByIDs(ctx, []uint{fc.ID}, model.StatusPendingReview); serr != nil {
+				logger.CtxWarn(ctx, "presign pickup set pending_review failed, fallback to blocked", "code", shareCode, "err", serr)
+				if _, berr := s.fileCodeRepo.UpdateStatusByIDs(ctx, []uint{fc.ID}, model.StatusBlocked); berr != nil {
+					logger.CtxError(ctx, "presign pickup pending fallback blocked failed, removing share", "code", shareCode, "err", berr)
+					_ = s.fileCodeRepo.Delete(ctx, fc.ID)
+					return "", "", "", "", &ContentRejectedError{}
+				}
+			}
+			if s.flagEmitter != nil {
+				s.flagEmitter.EmitShareFlagged(shareCode, "file_moderation", ownerIP)
+			}
 		}
 		// 分享页链接必须是 **hash 路由形态**（pkg/baseurl/shareurl.go）：
 		// 此前此处把 API 路径 "/share/select/?code=XXX" 当页面链接返回，前端

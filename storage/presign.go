@@ -4,7 +4,6 @@ package storage
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/pigeonbox/core/storage/opendal"
@@ -49,7 +48,12 @@ func (s *StorageService) presignURL(ctx context.Context, objectKey, method strin
 func (s *StorageService) HeadObject(ctx context.Context, objectKey string) (int64, string, error) {
 	_, op := s.current()
 	if op == nil {
-		info, err := os.Stat(filepath.Join(s.dataPath(), objectKey))
+		// core#272：本地分支经 localContain 校验，堵住路径逃逸纵深缺口。
+		fullPath, err := s.localContain(objectKey)
+		if err != nil {
+			return 0, "", err
+		}
+		info, err := os.Stat(fullPath)
 		if err != nil {
 			return 0, "", err
 		}

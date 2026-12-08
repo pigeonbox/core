@@ -42,11 +42,12 @@ func TestEvaluateJWTRejectionKinds(t *testing.T) {
 		t.Fatalf("放行时 claims 应非 nil 且 UserID=7，实际 %+v", claims)
 	}
 
-	// 半会话：强制面拒 / 可选面放（历史不对称，由 Policy 位钉住）
+	// 半会话：强制面与可选面一律拒绝（core#261：mcp.allow_guest=true 路由
+	// 以 OptionalAuthMiddleware 角色作管理员授权边界，半会话不得注入身份）
 	_, rej = EvaluateJWT(ctx, nil, pending, false, PolicySession)
 	assert.DeepEqual(t, JWTHalfSession, rej)
 	_, rej = EvaluateJWT(ctx, nil, pending, false, PolicyOptional)
-	assert.DeepEqual(t, JWTAccepted, rej)
+	assert.DeepEqual(t, JWTHalfSession, rej)
 }
 
 // TestAuthnNarrowEntries 三个 handler 窄入口：各自对应一处历史内联序列，

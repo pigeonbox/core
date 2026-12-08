@@ -73,12 +73,12 @@ func TestCreate_InvalidUsername_TypedBadRequest(t *testing.T) {
 func TestCreate_DuplicateUsername(t *testing.T) {
 	svc := newTestService(t)
 	_, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "bob", Email: "bob1@example.com", Password: "x",
+		Username: "bob", Email: "bob1@example.com", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 
 	_, err = svc.Create(context.Background(), &CreateUserReq{
-		Username: "bob", Email: "bob2@example.com", Password: "x",
+		Username: "bob", Email: "bob2@example.com", Password: "StrongPassword!1",
 	})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")
@@ -92,12 +92,12 @@ func TestCreate_DuplicateUsername(t *testing.T) {
 func TestCreate_DuplicateEmail(t *testing.T) {
 	svc := newTestService(t)
 	_, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "carol", Email: "carol@example.com", Password: "x",
+		Username: "carol", Email: "carol@example.com", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 
 	_, err = svc.Create(context.Background(), &CreateUserReq{
-		Username: "carol2", Email: "carol@example.com", Password: "x",
+		Username: "carol2", Email: "carol@example.com", Password: "StrongPassword!1",
 	})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")
@@ -128,7 +128,7 @@ func TestLogin_Success(t *testing.T) {
 func TestLogin_WrongPassword(t *testing.T) {
 	svc := newTestService(t)
 	_, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "eve", Email: "eve@example.com", Password: "correct",
+		Username: "eve", Email: "eve@example.com", Password: "correct-pass-1",
 	})
 	require.NoError(t, err)
 
@@ -149,7 +149,7 @@ func TestLogin_UserNotFound(t *testing.T) {
 func TestGetByID(t *testing.T) {
 	svc := newTestService(t)
 	created, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "frank", Email: "frank@example.com", Password: "x",
+		Username: "frank", Email: "frank@example.com", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 
@@ -170,7 +170,7 @@ func TestGetByID_NotFound(t *testing.T) {
 func TestDelete(t *testing.T) {
 	svc := newTestService(t)
 	created, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "grace", Email: "grace@example.com", Password: "x",
+		Username: "grace", Email: "grace@example.com", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 
@@ -189,13 +189,13 @@ func TestGetUploadSizeCap(t *testing.T) {
 		old := conf.GetGlobalConfig()
 		conf.SetGlobalConfig(&conf.AppConfiguration{User: conf.UserConfig{UserUploadSize: 52428800}})
 		t.Cleanup(func() { conf.SetGlobalConfig(old) })
-		u, err := svc.Create(ctx, &CreateUserReq{Username: "cap1", Email: "cap1@example.com", Password: "x"})
+		u, err := svc.Create(ctx, &CreateUserReq{Username: "cap1", Email: "cap1@example.com", Password: "StrongPassword!1"})
 		require.NoError(t, err)
 		cap1 := svc.GetUploadSizeCap(ctx, u.ID)
 		assert.Equal(t, int64(52428800), cap1)
 	})
 	t.Run("用户级覆盖", func(t *testing.T) {
-		u, err := svc.Create(ctx, &CreateUserReq{Username: "cap2", Email: "cap2@example.com", Password: "x"})
+		u, err := svc.Create(ctx, &CreateUserReq{Username: "cap2", Email: "cap2@example.com", Password: "StrongPassword!1"})
 		require.NoError(t, err)
 		_, err = svc.SetUploadSize(ctx, u.ID, 1024)
 		require.NoError(t, err)

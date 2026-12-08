@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 
 	"github.com/oekit/concurrency/async"
+	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/storage/opendal"
+	"go.uber.org/zap"
 )
 
 // MaxChunkBytes 单分片字节硬上限（core#140，core#118 族补界）：50MiB，与
@@ -84,8 +86,13 @@ func (s *StorageService) MergeChunks(ctx context.Context, uploadID string, total
 		if err := op.WriteStream(ctx, savePath, reader, total); err != nil {
 			return fmt.Errorf("合并分片失败: %w", err)
 		}
-		// fire-and-forget 清理走 OpenDAL 驱动，GoSafe 兜底防驱动 panic 带崩进程
-		async.GoSafe(func() { _ = s.CleanChunks(context.Background(), uploadID) })
+		// 合并后异步清理分片（core#267）：失败不再静默吞掉，打告警供观测，并由远端 chunks/ 对账兜底回收。
+		async.GoSafeLabeled("storage-clean-chunks-remote", func() {
+			if err := s.CleanChunks(context.Background(), uploadID); err != nil {
+				logger.Warn("post-merge remote chunk cleanup failed (will be reclaimed by orphan scan)",
+					zap.String("upload_id", uploadID), zap.Error(err))
+			}
+		})
 		return nil
 	}
 
@@ -125,8 +132,13 @@ func (s *StorageService) MergeChunks(ctx context.Context, uploadID string, total
 		}
 	}
 
-	// 同上：本地路径清理虽是纯 fs 操作，与远端路径保持同构兜底
-	async.GoSafe(func() { _ = s.CleanChunks(context.Background(), uploadID) })
+	// 同上：本地路径清理失败打告警，本地 ReconcileOrphans 也会兜底回收。
+	async.GoSafeLabeled("storage-clean-chunks-local", func() {
+		if err := s.CleanChunks(context.Background(), uploadID); err != nil {
+			logger.Warn("post-merge local chunk cleanup failed (will be reclaimed by orphan scan)",
+				zap.String("upload_id", uploadID), zap.Error(err))
+		}
+	})
 	return nil
 }
 

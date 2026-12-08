@@ -19,6 +19,7 @@ import (
 	"embed"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -146,13 +147,51 @@ func (m *Migrator) applyOne(f migrationFile) error {
 			if stmt == "" || strings.HasPrefix(stmt, "--") {
 				continue
 			}
-			if err := tx.Exec(stmt).Error; err != nil {
-				return fmt.Errorf("exec statement failed: %w\nstatement: %s", err, truncate(stmt, 200))
+			adapted := adaptStatementForDialect(stmt, m.dialect)
+			if err := tx.Exec(adapted).Error; err != nil {
+				return fmt.Errorf("exec statement failed (dialect=%s): %w\nstatement: %s", m.dialect, err, truncate(adapted, 200))
 			}
 		}
 		// 记录版本
 		return tx.Create(&schemaMigrations{Version: f.version}).Error
 	})
+}
+
+var (
+	reDefaultDoubleQuote = regexp.MustCompile(`(?i)\bDEFAULT\s+"([^"]*)"`)
+	reAutoIncPK          = regexp.MustCompile(`(?i)\binteger\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b`)
+	reNumericBoolDef     = regexp.MustCompile(`(?i)\bnumeric\s+DEFAULT\s+(true|false)\b`)
+	reNumericCol         = regexp.MustCompile("(?i)(`success`|\"success\")\\s+numeric\\b")
+	reDateTimeType       = regexp.MustCompile(`(?i)\bdatetime\b`)
+	reIntegerType        = regexp.MustCompile(`(?i)\binteger\b`)
+	reMySQLIndexedText   = regexp.MustCompile("`((?:email|username|code|upload_id|key_hash|operation|action|type|level|state|object_key|token_hash|prefix|suffix|file_code))`\\s+text\\b")
+)
+
+// adaptStatementForDialect 把内嵌基线 SQLite 迁移语句安全翻译到目标数据库方言（core#268）。
+//
+// 此前 migrations/*.sql 全是 SQLite 方言（AUTOINCREMENT / 反引号 / DEFAULT "str" / datetime），
+// Migrator 存了 dialect 却从不读取 ⇒ PostgreSQL 开启 database.migrate=true 启动必失败。
+func adaptStatementForDialect(stmt, dialect string) string {
+	switch strings.ToLower(strings.TrimSpace(dialect)) {
+	case "postgres", "postgresql", "pg":
+		s := reDefaultDoubleQuote.ReplaceAllString(stmt, "DEFAULT '$1'")
+		s = strings.ReplaceAll(s, "`", `"`)
+		s = reAutoIncPK.ReplaceAllString(s, "BIGSERIAL PRIMARY KEY")
+		s = reNumericBoolDef.ReplaceAllString(s, "BOOLEAN DEFAULT $1")
+		s = reNumericCol.ReplaceAllString(s, "$1 BOOLEAN")
+		s = reDateTimeType.ReplaceAllString(s, "TIMESTAMP")
+		s = reIntegerType.ReplaceAllString(s, "BIGINT")
+		return s
+	case "mysql":
+		s := reDefaultDoubleQuote.ReplaceAllString(stmt, "DEFAULT '$1'")
+		s = reAutoIncPK.ReplaceAllString(s, "BIGINT AUTO_INCREMENT PRIMARY KEY")
+		s = reNumericBoolDef.ReplaceAllString(s, "BOOLEAN DEFAULT $1")
+		s = reNumericCol.ReplaceAllString(s, "$1 BOOLEAN")
+		s = reMySQLIndexedText.ReplaceAllString(s, "`$1` VARCHAR(255)")
+		return s
+	default:
+		return stmt
+	}
 }
 
 // splitSQLStatements 按 ';' 懒分割 SQL 语句（忽略引号内的分号）。
