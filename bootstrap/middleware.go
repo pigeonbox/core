@@ -26,6 +26,8 @@ func rateLimitBucket(path string) string {
 		strings.HasPrefix(path, "/admin/webauthn/login"),
 		strings.HasPrefix(path, "/user/login"),
 		strings.HasPrefix(path, "/user/register"),
+		// 找回密码 / 重置密码（core#269）：凭证与发信入口，归入严格 login 桶而非 100 QPS 全局桶
+		path == "/user/password/forgot", path == "/user/password/reset",
 		strings.HasPrefix(path, "/api/v1/user/oidc/"),
 		path == "/setup", path == "/setup/check":
 		return "login"

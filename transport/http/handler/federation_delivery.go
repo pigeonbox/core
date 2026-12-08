@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/pigeonbox/core/app/federation"
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/gate"
+	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/pkg/middleware"
 	"github.com/pigeonbox/core/pkg/resp"
 	"github.com/pigeonbox/core/pkg/security"
@@ -87,21 +89,32 @@ func FederationDeliverySlot(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	// 失败锁定（core#269）：复用全局 lockout 防共享口令在线穷猜。
+	lock := middleware.GetDefaultLockout()
+	lockKey := "feddelivery:" + middleware.ClientIP(c)
+	if remain, locked := lock.CheckLocked(ctx, lockKey); locked {
+		c.JSON(consts.StatusTooManyRequests, map[string]interface{}{
+			"code": errcode.CodeRateLimit, "message": "尝试过于频繁，已临时锁定，请 " + strconv.Itoa(remain) + " 秒后重试",
+		})
+		return
+	}
+
 	// 授权：共享口令（任一登记对端匹配即通过——口令即权限，不要求知道调用方是谁；
 	// 「B 柜认不认 A」这件事由 B 柜自己登记的对端名单裁决）。
 	if !federation.VerifyDeliveryToken(string(c.GetHeader(federation.DeliveryTokenHeader))) {
+		_, _ = lock.RecordFailure(ctx, lockKey)
 		c.JSON(consts.StatusForbidden, map[string]interface{}{
 			"code": errcode.CodeForbidden, "message": "共享口令无效或未登记",
 		})
 		return
 	}
+	lock.Reset(ctx, lockKey)
 
 	fromName, note, title := deliverySlotParams(c)
 	fr, err := svc.CreateFederationSlot(ctx, title, fromName, note)
 	if err != nil {
-		c.JSON(consts.StatusInternalServerError, map[string]interface{}{
-			"code": errcode.CodeInternal, "message": "铸造投递槽位失败: " + err.Error(),
-		})
+		// core#273：匿名端点不回显底层错误原文。
+		resp.NewInternalError(c, errcode.CodeInternal, "铸造投递槽位", err)
 		return
 	}
 
@@ -208,15 +221,18 @@ func FederationDeliver(ctx context.Context, c *app.RequestContext) {
 	client := getDeliveryClient()
 	token, err := client.CreateSlot(ctx, peer, deliveryFromName(), firstFormValue(form.Value["note"]), firstFormValue(form.Value["title"]))
 	if err != nil {
+		// core#273：对端 URL/底层网络错误只记服务端日志，不对匿名访客回显原文。
+		logger.CtxWarn(ctx, "federation create delivery slot failed", "peer", peer.Name, "err", err)
 		c.JSON(consts.StatusBadGateway, map[string]interface{}{
-			"code": errcode.CodeUnavailable, "message": "对方柜铸槽位失败: " + err.Error(),
+			"code": errcode.CodeUnavailable, "message": "对方柜暂不可用，请稍后重试",
 		})
 		return
 	}
 	result, err := client.ForwardUpload(ctx, peer, token, deliveryFilesOf(files))
 	if err != nil {
+		logger.CtxWarn(ctx, "federation forward upload failed", "peer", peer.Name, "err", err)
 		c.JSON(consts.StatusBadGateway, map[string]interface{}{
-			"code": errcode.CodeUnavailable, "message": "对方柜收件失败: " + err.Error(),
+			"code": errcode.CodeUnavailable, "message": "对方柜收件失败，请稍后重试",
 		})
 		return
 	}

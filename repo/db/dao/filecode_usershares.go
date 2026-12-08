@@ -175,12 +175,11 @@ func userShareQuerySpec(userID uint, filter UserShareFilter) *crud.Query {
 	}
 
 	if filter.Search != "" {
-		like, esc := LikeContains(filter.Search)
 		// 文件分享的原始文件名存 text（uuid_file_name 常为空），搜索需覆盖 text；
 		// pickup_code 落库后列表主码即 6 位取件码，按码搜索必须覆盖（2026-10-08）。
-		// 多占位符 + ESCAPE 子句片段走 WhereRaw（值仍全部占位符参数化）。
-		spec.WhereRaw("code LIKE ? OR uuid_file_name LIKE ? OR text LIKE ? OR pickup_code LIKE ? OR file_path LIKE ? "+esc,
-			like, like, like, like, like)
+		// 每个 LIKE 分支独立带 ESCAPE '\'（core#265，防 SQLite 前序分支把 \_ 当字面量）。
+		clause, args := LikeAny([]string{"code", "uuid_file_name", "text", "pickup_code", "file_path"}, filter.Search)
+		spec.WhereRaw(clause, args...)
 	}
 	return spec
 }
@@ -223,6 +222,7 @@ func (r *FileCodeRepository) BatchSoftDeleteByCodes(ctx context.Context, userID 
 
 // BatchExtendByCodes 批量延期
 // newExpireAt 为 nil 表示永久（清空 expired_at 字段）
+// core#262：时间延期不再静默把 expired_count 覆盖为 -1（保留既有取件次数限制）。
 func (r *FileCodeRepository) BatchExtendByCodes(ctx context.Context, userID uint, codes []string, newExpireAt *time.Time) (int, error) {
 	if len(codes) == 0 {
 		return 0, nil
@@ -230,11 +230,8 @@ func (r *FileCodeRepository) BatchExtendByCodes(ctx context.Context, userID uint
 	updates := map[string]interface{}{}
 	if newExpireAt == nil {
 		updates["expired_at"] = nil
-		updates["expired_count"] = -1
 	} else {
 		updates["expired_at"] = *newExpireAt
-		// 次数设为 -1（无限）让延期后能继续取
-		updates["expired_count"] = -1
 	}
 	// 延期 = 一个新的到期日 ⇒ 清掉「已提醒」标记，让新一轮到期还能提醒（5.5.0）。
 	// 不清的话：分享被延长后又悄悄到期，寄件人再也不会收到任何提示。

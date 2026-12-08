@@ -152,8 +152,8 @@ POST /user/change-password | jwt | global | user
 GET /user/files | jwt | global | user
 GET /user/info | jwt | global | user
 POST /user/login | public | login | user
-POST /user/password/forgot | public | global | user
-POST /user/password/reset | public | global | user
+POST /user/password/forgot | public | login | user
+POST /user/password/reset | public | login | user
 PUT /user/profile | jwt | global | user
 POST /user/register | public | login | user
 GET /user/sessions | jwt | global | user

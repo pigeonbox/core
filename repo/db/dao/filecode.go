@@ -393,10 +393,9 @@ func (r *FileCodeRepository) List(ctx context.Context, page, pageSize int, searc
 	// 搜索条件（pickup_code 纳入 LIKE 链，对齐用户面/管理端 ListWithFilter——
 	// 2026-10-09 遗留缺口：管理面老 List 搜 6 位取件码不命中；NULL 列 LIKE 恒不匹配，无副作用）
 	if search != "" {
-		pattern, esc := LikeContains(search)
 		// prefix/suffix 死列已退役（2026-10-26，库中恒空且无写入方）
-		query = query.Where("code LIKE ? OR pickup_code LIKE ? OR uuid_file_name LIKE ? OR file_path LIKE ?"+esc,
-			pattern, pattern, pattern, pattern)
+		clause, args := LikeAny([]string{"code", "pickup_code", "uuid_file_name", "file_path"}, search)
+		query = query.Where(clause, args...)
 	}
 
 	return paginate[model.FileCode](query.Order("created_at DESC"), page, pageSize)

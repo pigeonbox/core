@@ -12,6 +12,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/core/lifecycle"
 	"github.com/pigeonbox/contracts/openapi"
@@ -202,6 +203,11 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	// PB_DISABLE_DEFAULT_ADMIN=true 时跳过——首启向导（/setup）模式：由访问者
 	// 在浏览器完成管理员创建与站点预配置，自建默认口令与向导互斥（2026-10-07）。
 	if config.ServesAdminPlane() {
+		// 存量文本分享 HTML 反转义一次性幂等迁移（core#258）：
+		// 仅 standalone/admin 执行，通过 system_configs 标记严格只跑一次。
+		if err := MigrateUnescapeLegacyTextShares(database); err != nil {
+			logger.Error("Failed to migrate legacy escaped text shares", zap.Error(err))
+		}
 		if os.Getenv("PB_DISABLE_DEFAULT_ADMIN") == "true" {
 			logger.Info("default admin creation disabled (PB_DISABLE_DEFAULT_ADMIN=true); use /setup wizard")
 		} else if err := CreateDefaultAdmin(database, config); err != nil {
@@ -229,6 +235,13 @@ func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, err
 	initThriftIDLServices(database)
 
 	// 5. 创建 HTTP 服务器
+	// 框架日志分级（core#271）：release / 非 debug 模式不打印 160 行 [Debug] HERTZ 路由表；
+	// debug 模式保留完整路由表便于开发排障。
+	if config.IsProduction() {
+		hlog.SetLevel(hlog.LevelInfo)
+	} else {
+		hlog.SetLevel(hlog.LevelDebug)
+	}
 	port := config.Server.Port
 	if port == 0 {
 		port = 12345

@@ -2,10 +2,11 @@ package handler
 
 import (
 	"context"
-	"github.com/pigeonbox/contracts/errcode"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"github.com/pigeonbox/contracts/errcode"
+	"github.com/pigeonbox/core/pkg/resp"
 )
 
 // ListPublicNotifies 站级公告（匿名公开端点，对标上游首页通知条）。
@@ -14,7 +15,8 @@ import (
 func ListPublicNotifies(ctx context.Context, c *app.RequestContext) {
 	items, err := getNotifyService().Active(ctx, "")
 	if err != nil {
-		c.JSON(consts.StatusInternalServerError, map[string]interface{}{"code": errcode.CodeInternal, "message": err.Error()})
+		// core#273：匿名端点不得回显数据库/内部错误原文。
+		resp.NewInternalError(c, errcode.CodeInternal, "获取站点公告", err)
 		return
 	}
 	// 精简字段：公告条只需要展示信息（最多 50 条，前端按级别排序展示）。

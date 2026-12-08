@@ -241,12 +241,11 @@ func adminFileQuerySpec(q model.FileCodeQuery) *crud.Query {
 	}
 
 	if q.Keyword != "" {
-		like, esc := LikeContains(q.Keyword)
 		// pickup_code 同码搜索（管理端按对方口述的 6 位码定位分享）
 		// prefix/suffix 死列已退役（2026-10-26，库中恒空且无写入方）。
-		// 多占位符 + ESCAPE 子句片段走 WhereRaw（值仍全部占位符参数化）。
-		spec.WhereRaw("code LIKE ? OR uuid_file_name LIKE ? OR text LIKE ? OR pickup_code LIKE ? OR file_path LIKE ? "+esc,
-			like, like, like, like, like)
+		// 每个 LIKE 分支独立带 ESCAPE '\'（core#265，防 SQLite 前序分支把 \_ 当字面量）。
+		clause, args := LikeAny([]string{"code", "uuid_file_name", "text", "pickup_code", "file_path"}, q.Keyword)
+		spec.WhereRaw(clause, args...)
 	}
 	if q.UserID != nil {
 		spec.Where("user_id", "=", *q.UserID)

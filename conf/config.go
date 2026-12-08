@@ -480,7 +480,10 @@ type DatabaseConfig struct {
 	Port        int    `mapstructure:"port"`
 	User        string `mapstructure:"user"`
 	Password    string `mapstructure:"password"`
-	AutoMigrate bool   `mapstructure:"auto_migrate"` // true=GORM AutoMigrate(开发友好,默认); false=版本化迁移(migrations/)
+	SSLMode     string `mapstructure:"sslmode"`      // postgres sslmode: disable|require|verify-ca|verify-full（默认 disable，生产建议 require/verify-full）
+	TLS         string `mapstructure:"tls"`          // mysql tls 参数: true|false|skip-verify|preferred（空=不附加）
+	LogSQL      bool   `mapstructure:"log_sql"`      // 显式排障开关：true 时开启 GORM Info 级 SQL 日志（仍强制 ParameterizedQueries=true 不打印参数值）
+	AutoMigrate bool   `mapstructure:"auto_migrate"` // true=GORM AutoMigrate(开发友好,默认); false=跳过 AutoMigrate
 	Migrate     bool   `mapstructure:"migrate"`      // 启动时执行版本化迁移(企业级)。与 AutoMigrate 可共存：先 migrate 后 AutoMigrate 兜底
 }
 

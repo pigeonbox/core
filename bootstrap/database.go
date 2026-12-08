@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
@@ -19,6 +21,7 @@ import (
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/pkg/middleware"
+	"github.com/pigeonbox/core/pkg/utils"
 	"github.com/pigeonbox/core/repo/db"
 	"github.com/pigeonbox/core/repo/db/model"
 )
@@ -93,13 +96,19 @@ func CreateDefaultAdmin(database *gorm.DB, cfg *conf.AppConfiguration) error {
 		return nil
 	}
 
-	// 密码：env 注入优先，否则默认 admin123
+	// 密码：env 注入优先，否则非生产默认 admin123。
+	// core#259：显式传入 PB_ADMIN_PASSWORD 时必须过统一口令策略（与 /setup、注册、改密、重置同源），
+	// 防止生产模式通过 PB_ADMIN_PASSWORD=a 或 PB_ADMIN_PASSWORD=admin123 绕过默认口令门禁。
 	password := os.Getenv("PB_ADMIN_PASSWORD")
 	if password == "" {
 		if cfg != nil && cfg.IsProduction() {
 			return fmt.Errorf("%w: set PB_ADMIN_PASSWORD env to a strong password, or set PB_DISABLE_DEFAULT_ADMIN=true to configure via the /setup wizard (known credentials admin/admin123 must not ship in production)", ErrInsecureDefaultAdmin)
 		}
 		password = "admin123"
+	} else {
+		if err := utils.ValidatePassword(password, "admin"); err != nil {
+			return fmt.Errorf("%w: invalid PB_ADMIN_PASSWORD (%v)", ErrInsecureDefaultAdmin, err)
+		}
 	}
 
 	// 现场生成 bcrypt 哈希（避免硬编码哈希与明文不一致）
@@ -127,6 +136,79 @@ func CreateDefaultAdmin(database *gorm.DB, cfg *conf.AppConfiguration) error {
 		logger.Info("Default admin created with password from PB_ADMIN_PASSWORD")
 	}
 	return nil
+}
+
+const legacyTextUnescapeMigrationName = "unescape_legacy_text_shares_v1"
+
+// unescapeLegacyTextShare 判定单条文本是否为旧版 html.EscapeString 转义落库的文本并做一次反转义（core#258）。
+//
+// 数学判据：
+//   - 旧版 html.EscapeString 输出绝不可能包含未转义的 `< > " '`；若原文含任意裸字符，
+//     说明该行经 MCP 或新版原文入库，原样跳过；
+//   - 旧版仅将 `< > & " '` 转为 `&lt; &gt; &amp; &#34; &#39;`（若用户原输入字面量 `&lt;`，
+//     旧版落库为 `&amp;lt;`，做一次 UnescapeString 恰好还原回 `&lt;`，不会解成 `<`）。
+func unescapeLegacyTextShare(s string) (string, bool) {
+	if s == "" || strings.ContainsAny(s, `<>"'`) {
+		return s, false
+	}
+	if !strings.Contains(s, "&lt;") &&
+		!strings.Contains(s, "&gt;") &&
+		!strings.Contains(s, "&amp;") &&
+		!strings.Contains(s, "&#34;") &&
+		!strings.Contains(s, "&#39;") {
+		return s, false
+	}
+	out := html.UnescapeString(s)
+	return out, out != s
+}
+
+// MigrateUnescapeLegacyTextShares 一次性幂等迁移：恢复旧版入库前被 html.EscapeString
+// 转义的存量文本分享（core#258）。通过 pb_data_migrations 表确保全生命周期只跑一次，
+// 避免二次运行误伤本身包含字面量实体（如 `&lt;`）的文本。
+func MigrateUnescapeLegacyTextShares(database *gorm.DB) error {
+	if database == nil {
+		return nil
+	}
+	if err := database.Exec(`CREATE TABLE IF NOT EXISTS pb_data_migrations (
+		name VARCHAR(128) PRIMARY KEY,
+		applied_at TIMESTAMP NOT NULL
+	)`).Error; err != nil {
+		return fmt.Errorf("create pb_data_migrations: %w", err)
+	}
+
+	var applied int64
+	if err := database.Raw("SELECT COUNT(1) FROM pb_data_migrations WHERE name = ?", legacyTextUnescapeMigrationName).Scan(&applied).Error; err != nil {
+		return fmt.Errorf("check migration %s: %w", legacyTextUnescapeMigrationName, err)
+	}
+	if applied > 0 {
+		return nil
+	}
+
+	return database.Transaction(func(tx *gorm.DB) error {
+		var rows []model.FileCode
+		if err := tx.Unscoped().
+			Select("id", "text").
+			Where("file_path = '' AND uuid_file_name = '' AND encrypted = ? AND text <> ''", false).
+			Find(&rows).Error; err != nil {
+			return fmt.Errorf("query legacy text shares: %w", err)
+		}
+		updated := 0
+		for _, r := range rows {
+			if next, ok := unescapeLegacyTextShare(r.Text); ok {
+				if err := tx.Unscoped().Model(&model.FileCode{}).Where("id = ?", r.ID).Update("text", next).Error; err != nil {
+					return fmt.Errorf("unescape text share id=%d: %w", r.ID, err)
+				}
+				updated++
+			}
+		}
+		if err := tx.Exec("INSERT INTO pb_data_migrations (name, applied_at) VALUES (?, ?)", legacyTextUnescapeMigrationName, time.Now()).Error; err != nil {
+			return fmt.Errorf("record migration %s: %w", legacyTextUnescapeMigrationName, err)
+		}
+		if updated > 0 {
+			logger.Info("Migrated legacy HTML-escaped text shares to raw text", zap.Int("updated", updated))
+		}
+		return nil
+	})
 }
 
 // EnvAdminPasswordResetFile 一次性「管理员口令原地重置」文件路径的环境变量名。

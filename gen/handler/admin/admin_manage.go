@@ -144,18 +144,16 @@ func AdminCreateUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	userSvc := getManageUserSvc()
+	// core#270：一次原子建号写入 role 与 max_storage_quota，既避免中途失败留半成品用户，
+	// 又确保响应对象直接携带最终 role / max_storage_quota。
 	created, err := userSvc.Create(ctx, &userapp.CreateUserReq{
-		Username: req.Username,
-		Email:    req.Email,
-		Password: req.Password,
-		Nickname: req.Nickname,
+		Username:        req.Username,
+		Email:           req.Email,
+		Password:        req.Password,
+		Nickname:        req.Nickname,
+		Role:            req.Role,
+		MaxStorageQuota: req.MaxStorageQuota,
 	})
-	if err == nil && req.Role != "" {
-		_, err = userSvc.Update(ctx, created.ID, &userapp.UpdateUserReq{Role: req.Role})
-	}
-	if err == nil && req.MaxStorageQuota > 0 {
-		_, err = userSvc.SetStorageQuota(ctx, created.ID, req.MaxStorageQuota)
-	}
 	if err != nil {
 		// 撞名/撞邮箱是业务冲突（40002「用户已存在」），不是「创建失败」泛化文案；
 		// 用户名格式非法按参数错误透传。2026-11-02 与注册面同批收口。
@@ -663,7 +661,10 @@ func fileGovernanceItem(f *model.FileCode) map[string]interface{} {
 		"username":     f.Username,
 		"owner_ip":     f.OwnerIP,
 		"require_auth": f.RequireAuth,
-		"created_at":   f.CreatedAt.Format("2006-01-02 15:04:05"),
+		// frontend-core#152：输出带时区偏移的 RFC3339 及服务端权威 is_expired，
+		// 避免容器 UTC + 管理员 UTC+8 下列表过期高亮错位 8 小时。
+		"created_at": f.CreatedAt.Format(time.RFC3339),
+		"is_expired": f.IsExpired(),
 	}
 	if isText {
 		preview := f.Text
@@ -673,7 +674,7 @@ func fileGovernanceItem(f *model.FileCode) map[string]interface{} {
 		item["text_preview"] = preview
 	}
 	if f.ExpiredAt != nil {
-		item["expired_at"] = f.ExpiredAt.Format("2006-01-02 15:04:05")
+		item["expired_at"] = f.ExpiredAt.Format(time.RFC3339)
 	}
 	// 回收站标记（软删行 deleted_at 非空；deleted=only 筛选的行据此灰显/恢复）
 	item["deleted"] = f.DeletedAt.Valid

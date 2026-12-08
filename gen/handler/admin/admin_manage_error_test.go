@@ -47,7 +47,8 @@ func TestAdminManageErrorEnvelope_InternalSanitized(t *testing.T) {
 
 	for _, tc := range []struct{ method, path, body, what string }{
 		{"GET", "/admin/users/filter?page=1", "", "AdminListUsersFiltered"},
-		{"POST", "/admin/users", `{"username":"uname","password":"pppppp"}`, "AdminCreateUser"},
+		// 密码须过统一口令策略（core#259），否则会在策略层先 400 而打不到坏库分支
+		{"POST", "/admin/users", `{"username":"uname","password":"strong-pass-123"}`, "AdminCreateUser"},
 	} {
 		w := ut.PerformRequest(h.Engine, tc.method, tc.path,
 			&ut.Body{Body: strings.NewReader(tc.body), Len: len(tc.body)},

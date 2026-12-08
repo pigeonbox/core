@@ -2,6 +2,13 @@ package db
 
 import (
 	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,22 +27,100 @@ import (
 // 结果出口（identity loader/定时任务/库式下游 fnos·qnap SSO 显式取用）。
 var DB *gorm.DB
 
+// newGormLogger 构造安全的 GORM 日志器（core#257）：
+//   - 默认 Warn 级别（不在 stdout 倾泻正常 SQL）；仅当显式开启 database.log_sql 或
+//     PB_LOG_SQL=true 时升至 Info 便于排障；
+//   - 无论何种级别一律启用 ParameterizedQueries=true，禁止把分享正文、TOTP 密钥、
+//     bcrypt 哈希、SMTP/OIDC/存储凭据等参数值内插进日志；
+//   - 一律开启 IgnoreRecordNotFoundError=true，消除正常查询未命中的噪声。
+func newGormLogger(cfg *conf.DatabaseConfig, out io.Writer) logger.Interface {
+	level := logger.Warn
+	if (cfg != nil && cfg.LogSQL) || strings.EqualFold(strings.TrimSpace(os.Getenv("PB_LOG_SQL")), "true") {
+		level = logger.Info
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+	return logger.New(
+		log.New(out, "\r\n", log.LstdFlags),
+		logger.Config{
+			SlowThreshold:             200 * time.Millisecond,
+			LogLevel:                  level,
+			IgnoreRecordNotFoundError: true,
+			ParameterizedQueries:      true,
+			Colorful:                  false,
+		},
+	)
+}
+
+// quotePGConnValue 按 PostgreSQL libpq keyword/value 规范转义连接串值（core#268）：
+// 单引号包裹，反斜杠与单引号前加反斜杠转义，安全承载含空格/反斜杠/引号/中文的密码。
+func quotePGConnValue(v string) string {
+	escaped := strings.ReplaceAll(v, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+	return "'" + escaped + "'"
+}
+
+// validPGSSLModes PostgreSQL libpq 支持的 sslmode 合法取值白名单。
+var validPGSSLModes = map[string]bool{
+	"disable":     true,
+	"allow":       true,
+	"prefer":      true,
+	"require":     true,
+	"verify-ca":   true,
+	"verify-full": true,
+}
+
+// buildPostgresDSN 构造安全转义且支持 sslmode 的 PostgreSQL DSN（core#268）。
+func buildPostgresDSN(cfg *conf.DatabaseConfig) (string, error) {
+	sslMode := strings.ToLower(strings.TrimSpace(cfg.SSLMode))
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	if !validPGSSLModes[sslMode] {
+		return "", fmt.Errorf("invalid postgres sslmode %q (allowed: disable, allow, prefer, require, verify-ca, verify-full)", cfg.SSLMode)
+	}
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+		quotePGConnValue(cfg.Host),
+		cfg.Port,
+		quotePGConnValue(cfg.User),
+		quotePGConnValue(cfg.Password),
+		quotePGConnValue(cfg.DBName),
+		quotePGConnValue(sslMode),
+	), nil
+}
+
+// buildMySQLDSN 构造安全编码 query 参数且支持 IPv6 / tls 选项的 MySQL DSN（core#268）。
+func buildMySQLDSN(cfg *conf.DatabaseConfig) string {
+	q := url.Values{}
+	q.Set("charset", "utf8mb4")
+	q.Set("parseTime", "True")
+	q.Set("loc", "Local")
+	if tlsVal := strings.TrimSpace(cfg.TLS); tlsVal != "" {
+		q.Set("tls", tlsVal)
+	}
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	return fmt.Sprintf("%s:%s@tcp(%s)/%s?%s",
+		cfg.User, cfg.Password, addr, cfg.DBName, q.Encode())
+}
+
 func Init(cfg *conf.DatabaseConfig) error {
 	var err error
 	var dialector gorm.Dialector
 
 	gormConfig := &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger: newGormLogger(cfg, os.Stdout),
 	}
 
 	switch cfg.Driver {
 	case "mysql":
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-			cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.DBName)
+		dsn := buildMySQLDSN(cfg)
 		dialector = mysql.Open(dsn)
 	case "postgres":
-		dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-			cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.DBName)
+		dsn, dsnErr := buildPostgresDSN(cfg)
+		if dsnErr != nil {
+			return dsnErr
+		}
 		dialector = postgres.Open(dsn)
 	case "sqlite":
 		dialector = sqlite.Open(cfg.DBName)
@@ -59,11 +144,15 @@ func Init(cfg *conf.DatabaseConfig) error {
 		sqlDB.SetConnMaxLifetime(time.Hour)
 	}
 
-	// 自动迁移数据库表（开发默认；若启用版本化迁移则跳过，避免与 baseline 冲突）
-	// AutoMigrate 字段零值视为 true（兼容旧配置），显式 false 时跳过
+	// 自动迁移数据库表（core#264）：真正读取 cfg.AutoMigrate（viper 默认 true，
+	// deployment.mode=public 或显式配置 database.auto_migrate=false 时跳过）；
+	// 启用版本化迁移（cfg.Migrate=true）时同样跳过，由 bootstrap 接管避免与 baseline 冲突。
 	if cfg.Migrate {
-		// 版本化迁移由 bootstrap 接管，这里跳过 AutoMigrate 避免表已存在冲突
 		zap.L().Info("Database connected (auto_migrate skipped, versioned migration will run)", zap.String("driver", cfg.Driver))
+		return nil
+	}
+	if !cfg.AutoMigrate {
+		zap.L().Info("Database connected (auto_migrate disabled)", zap.String("driver", cfg.Driver))
 		return nil
 	}
 	if err := autoMigrate(); err != nil {

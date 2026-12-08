@@ -71,8 +71,10 @@ type JWTPolicy struct {
 // PolicySession 强制登录面全链（AuthMiddleware / AdminMiddleware / UserAuth 同款）。
 var PolicySession = JWTPolicy{RejectHalfSession: true, EnforceCSRF: true, RequireFresh: true}
 
-// PolicyOptional 可选身份面（OptionalAuthMiddleware：吊销恒查、其余按需降级匿名）。
-var PolicyOptional = JWTPolicy{RequireFresh: true}
+// PolicyOptional 可选身份面（OptionalAuthMiddleware：吊销恒查、拒绝 pending-2FA 半会话，其余按需降级匿名）。
+// core#261：mcp.allow_guest=true 路由上可选身份直接决定 Caller.Admin 授权边界，
+// 必须拒绝半会话，保持「半会话只放行 MFA 换发端点」的单一安全不变量。
+var PolicyOptional = JWTPolicy{RejectHalfSession: true, RequireFresh: true}
 
 // EvaluateJWT 认证决策单一执行点：按 policy 跑固定顺序的检查链，
 // 返回 (claims, 判定)。**不注入上下文、不写 HTTP 响应、不 c.Abort**——

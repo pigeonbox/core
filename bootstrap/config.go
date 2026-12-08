@@ -186,12 +186,17 @@ var envBindings = map[string][]string{
 	// 二级路径部署前缀（仅启动期生效；探针不跟，见 bootstrap/basepath.go）
 	"server.base_path": {"PB_SERVER_BASE_PATH"},
 	// database
-	"database.driver":   {"PB_DATABASE_DRIVER", "DATABASE_TYPE", "DB_TYPE"},
-	"database.db_name":  {"PB_DATABASE_DB_NAME", "DATABASE_NAME", "DB_NAME"},
-	"database.host":     {"PB_DATABASE_HOST", "DATABASE_HOST", "DB_HOST"},
-	"database.port":     {"PB_DATABASE_PORT", "DATABASE_PORT", "DB_PORT"},
-	"database.user":     {"PB_DATABASE_USER", "DATABASE_USER", "DB_USER"},
-	"database.password": {"PB_DATABASE_PASSWORD", "DATABASE_PASS", "DB_PASS"},
+	"database.driver":       {"PB_DATABASE_DRIVER", "DATABASE_TYPE", "DB_TYPE"},
+	"database.db_name":      {"PB_DATABASE_DB_NAME", "DATABASE_NAME", "DB_NAME"},
+	"database.host":         {"PB_DATABASE_HOST", "DATABASE_HOST", "DB_HOST"},
+	"database.port":         {"PB_DATABASE_PORT", "DATABASE_PORT", "DB_PORT"},
+	"database.user":         {"PB_DATABASE_USER", "DATABASE_USER", "DB_USER"},
+	"database.password":     {"PB_DATABASE_PASSWORD", "DATABASE_PASS", "DB_PASS"},
+	"database.sslmode":      {"PB_DATABASE_SSLMODE"},
+	"database.tls":          {"PB_DATABASE_TLS"},
+	"database.log_sql":      {"PB_LOG_SQL"},
+	"database.auto_migrate": {"PB_DATABASE_AUTO_MIGRATE"},
+	"database.migrate":      {"PB_DATABASE_MIGRATE"},
 	// redis
 	"redis.host":     {"PB_REDIS_HOST", "REDIS_HOST"},
 	"redis.port":     {"PB_REDIS_PORT", "REDIS_PORT"},
@@ -378,6 +383,10 @@ var insecureDefaultSecrets = map[string]string{
 	// 已知密钥=任何人可离线伪造任意 JWT）。忘记替换时启动即失败，而非带公开
 	// 密钥上线。
 	"REPLACE_WITH_STRONG_RANDOM_SECRET": "k8s base manifest placeholder",
+	// server 仓出厂模板自带的占位值（core#260）：长度均 ≥32 且非纯数字，
+	// 此前会绕过长度/熵校验，使出厂 config.prod.yaml 带着公开密钥直接启动。
+	"CHANGE_THIS_TO_A_SECURE_RANDOM_STRING_IN_PRODUCTION": "server config.prod.yaml placeholder",
+	"CHANGE_ME_TO_A_SECURE_RANDOM_STRING":                 "server config.example.yaml placeholder",
 }
 
 // jwtSecretMinLen 与错误文案承诺的 (>=32 chars) 一致（core#165）。

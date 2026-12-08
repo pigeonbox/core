@@ -13,6 +13,7 @@ import (
 	configApp "github.com/pigeonbox/core/app/config"
 	federationApp "github.com/pigeonbox/core/app/federation"
 	mcpApp "github.com/pigeonbox/core/app/mcp"
+	moderationApp "github.com/pigeonbox/core/app/moderation"
 	presignApp "github.com/pigeonbox/core/app/presign"
 	previewApp "github.com/pigeonbox/core/app/preview"
 	requestApp "github.com/pigeonbox/core/app/request"
@@ -32,6 +33,35 @@ import (
 
 // daoAPIKeyStore pkg/middleware.APIKeyStore 的 dao 桥。
 type daoAPIKeyStore struct{}
+
+// presignModeratorAdapter app/presign.FileModerator 的 moderation 域适配器（core#263）。
+type presignModeratorAdapter struct{ mod moderationApp.Moderator }
+
+func (a presignModeratorAdapter) InspectFile(ctx context.Context, meta presignApp.FileModerationMeta) presignApp.ModerationVerdict {
+	if a.mod == nil {
+		return presignApp.ModerationAllow
+	}
+	switch a.mod.InspectFile(ctx, moderationApp.UploadMeta{
+		Code:        meta.Code,
+		FileName:    meta.FileName,
+		ContentType: meta.ContentType,
+		Size:        meta.Size,
+		OwnerIP:     meta.OwnerIP,
+		UserID:      meta.UserID,
+		UploadID:    meta.UploadID,
+		Channel:     meta.Channel,
+		StoragePath: meta.StoragePath,
+	}) {
+	case moderationApp.VerdictReject:
+		return presignApp.ModerationReject
+	case moderationApp.VerdictPending:
+		return presignApp.ModerationPending
+	case moderationApp.VerdictScanUnavailable:
+		return presignApp.ModerationScanUnavailable
+	default:
+		return presignApp.ModerationAllow
+	}
+}
 
 func (daoAPIKeyStore) FindActiveByHash(ctx context.Context, hash string) (*middleware.APIKeyPrincipal, error) {
 	key, err := dao.NewUserAPIKeyRepository(db.GetDB()).GetActiveByHash(ctx, hash) // 装配层显式句柄

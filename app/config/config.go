@@ -316,9 +316,12 @@ func validateSystemConfig(cfg *SystemConfig) error {
 			if u == "" {
 				return fmt.Errorf("p2p.federation.delivery_peers[%d].url 不能为空", i)
 			}
-			if strings.TrimSpace(peer.Token) == "" {
+			if tok := strings.TrimSpace(peer.Token); tok == "" {
 				// 口令即权限：没有口令的对端既无法被授权，也无法被对方柜认。
 				return fmt.Errorf("p2p.federation.delivery_peers[%d].token 不能为空（口令即权限）", i)
+			} else if tok != conf.SecretMask && len(tok) < 12 {
+				// core#269：投递口令是公网可访问的共享 bearer，拒绝过短弱口令被穷猜。
+				return fmt.Errorf("p2p.federation.delivery_peers[%d].token 长度至少 12 个字符", i)
 			}
 			if peer.AllowPrivate {
 				if err := security.ValidateEndpointURLAllowPrivate(u); err != nil {

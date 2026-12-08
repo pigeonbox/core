@@ -88,11 +88,12 @@ func (r *FileCodeRepository) DeleteExpiredPickupCharges(ctx context.Context, bef
 }
 
 // DeleteOrphanPickupCharges 清理「分享已不存在」的孤儿明细（分享被硬删后，
-// 其取件明细留着既占空间、又没有主人可看）。软删（回收站）不算孤儿。
+// 其取件明细留着既占空间、又没有主人可看）。软删（回收站）不算孤儿（core#266：
+// 子查询不过滤 deleted_at，确保回收站内分享恢复后取件历史仍在）。
 func (r *FileCodeRepository) DeleteOrphanPickupCharges(ctx context.Context) (int64, error) {
 	res := r.db().WithContext(ctx).
 		Unscoped().
-		Where("code NOT IN (SELECT code FROM file_codes WHERE deleted_at IS NULL)").
+		Where("code NOT IN (SELECT code FROM file_codes)").
 		Delete(&model.PickupCharge{})
 	if res.Error != nil {
 		return 0, res.Error

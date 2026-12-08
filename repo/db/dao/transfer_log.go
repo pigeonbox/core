@@ -76,10 +76,9 @@ func transferLogQuerySpec(query model.TransferLogQuery) *crud.Query {
 	}
 
 	if query.Search != "" {
-		like, esc := LikeContains(query.Search)
-		// 多占位符 + ESCAPE 子句片段走 WhereRaw（值仍全部占位符参数化）
-		spec.WhereRaw("file_code LIKE ? OR file_name LIKE ? OR username LIKE ? OR ip LIKE ? "+esc,
-			like, like, like, like)
+		// 每个 LIKE 分支独立带 ESCAPE '\'（core#265，防 SQLite 前序分支把 \_ 当字面量）。
+		clause, args := LikeAny([]string{"file_code", "file_name", "username", "ip"}, query.Search)
+		spec.WhereRaw(clause, args...)
 	}
 
 	return spec

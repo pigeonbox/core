@@ -148,8 +148,10 @@ func initThriftIDLServices(database *gorm.DB) {
 				zap.Bool("strict", config.Moderation.ClamAV.Strict))
 		}
 		shareSvc.SetModerator(mod)
+		presignSvc.SetModerator(presignModeratorAdapter{mod: mod})
 	}
-	shareSvc.SetFlagEventEmitter(notifyApp) // *Service 已实现 EmitShareFlagged（webhook 未配置时内部短路）
+	shareSvc.SetFlagEventEmitter(notifyApp)   // *Service 已实现 EmitShareFlagged（webhook 未配置时内部短路）
+	presignSvc.SetFlagEventEmitter(notifyApp) // core#263：匿名取件码绑定通道审核待审同源告警
 	// 2.3.1/2.3.2 Webhook + SMTP 渠道装配（抽 applyNotifyConfig 供运行时热重建复用）
 	// 读**当前快照**（全局配置改为原子换指针后，bootstrap.config 是旧对象）
 	if snap := conf.Snapshot(); snap != nil {

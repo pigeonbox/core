@@ -16,7 +16,9 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/pigeonbox/core/pkg/logger"
@@ -114,12 +116,19 @@ func (s *GCService) gcJobFor(objectKey, reason string) *model.GCJob {
 
 // JobsForPaths 把一组对象路径转成待入队任务（outbox 事务内经
 // GCJobRepository.EnqueueTx 落表）。
+// core#266：按 object_key 去重——多文件分享的主表 file_path 与子表首行指向同一对象，
+// 不去重会为同一对象建两条 GC 任务，第二条必然失败进死信。
 func (s *GCService) JobsForPaths(paths []string, reason string) []*model.GCJob {
+	seen := make(map[string]struct{}, len(paths))
 	jobs := make([]*model.GCJob, 0, len(paths))
 	for _, p := range paths {
 		if p == "" {
 			continue
 		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
 		jobs = append(jobs, s.gcJobFor(p, reason))
 	}
 	return jobs
@@ -175,8 +184,11 @@ func (s *GCService) execute(ctx context.Context, job *model.GCJob) {
 		}
 	}
 	if err := s.storage.DeleteFile(ctx, job.ObjectKey); err != nil {
-		s.fail(ctx, job, err.Error())
-		return
+		// core#266：目标对象已不存在按幂等成功（MarkDone），避免反复退避进死信。
+		if !errors.Is(err, os.ErrNotExist) {
+			s.fail(ctx, job, err.Error())
+			return
+		}
 	}
 	if derr := s.repo.MarkDone(ctx, job.ID); derr != nil {
 		logger.CtxWarn(ctx, "mark gc job done failed", zap.Uint("id", job.ID), zap.Error(derr))

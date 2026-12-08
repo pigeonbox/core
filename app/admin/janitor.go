@@ -274,19 +274,26 @@ func (j *Janitor) CleanupStaleUploads(ctx context.Context, maxAge time.Duration)
 	if err != nil {
 		return 0, err
 	}
+	// core#267：仅删除物理分片清理成功的弃管会话行；CleanChunks 失败的会话保留在库中，
+	// 下一轮巡检可继续重试且不会提前失去登记成为无主孤儿。
+	cleanedIDs := make([]string, 0, len(stale))
 	for _, c := range stale {
 		if j.svc != nil {
 			if cerr := j.svc.CleanChunks(ctx, c.UploadID); cerr != nil {
-				logger.Warn("stale chunk dir cleanup failed", zap.String("upload_id", c.UploadID), zap.Error(cerr))
-			} else {
-				dirsRemoved++
+				logger.Warn("stale chunk dir cleanup failed (keeping session for retry)",
+					zap.String("upload_id", c.UploadID), zap.Error(cerr))
+				continue
 			}
+			dirsRemoved++
+		}
+		cleanedIDs = append(cleanedIDs, c.UploadID)
+	}
+	if len(cleanedIDs) > 0 {
+		if _, err := repo.DeleteChunksByUploadIDs(ctx, cleanedIDs); err != nil {
+			return dirsRemoved, err
 		}
 	}
-	if _, err := repo.DeleteStaleSessions(ctx, maxAge, false); err != nil {
-		return dirsRemoved, err
-	}
-	// 已完成会话的旧行（7 天）只删 DB 行，物理目录已在合并成功时清理
+	// 已完成会话的旧行（7 天）只删 DB 行，物理目录已在合并成功时清理（失败时由远端 chunks/ 对账兜底）
 	if _, err := repo.DeleteStaleSessions(ctx, 7*24*time.Hour, true); err != nil {
 		return dirsRemoved, err
 	}
@@ -435,6 +442,53 @@ func (j *Janitor) scanRemotePresignOrphans(ctx context.Context, olderThan time.D
 			continue // 宽限期内（可能正在直传）
 		}
 		orphanKeys = append(orphanKeys, o.Key)
+	}
+
+	// core#267：远端对账同步覆盖 chunks/ 前缀——此前合并后异步 CleanChunks 失败
+	// 或弃管清理失败时，远端 chunks/<uploadID>/chunk_N 永久成为孤儿对象。
+	// 引用集 = upload_chunks 中现存分片会话的 upload_id。
+	if chunkObjs, cerr := lister.ListRemoteObjects(ctx, "chunks/"); cerr != nil {
+		logger.CtxWarn(ctx, "list remote chunks/ objects failed", "err", cerr)
+	} else if len(chunkObjs) > 0 {
+		activeSessions := make(map[string]bool)
+		if j.chunkRepo != nil {
+			if ids, lerr := j.chunkRepo.ListSessionIDs(ctx); lerr != nil {
+				// 查不到活跃会话时宁可本轮跳过 chunks/，绝不误删在途分片
+				logger.CtxWarn(ctx, "list active chunk sessions failed, skipping remote chunks/ orphan scan", "err", lerr)
+				return orphanKeys, referenced, nil
+			} else {
+				for _, id := range ids {
+					if id != "" {
+						activeSessions[id] = true
+					}
+				}
+			}
+		}
+		chunkOrphans := 0
+		for _, o := range chunkObjs {
+			cleanKey := strings.TrimPrefix(path.Clean(filepath.ToSlash(o.Key)), "/")
+			if !strings.HasPrefix(cleanKey, "chunks/") {
+				continue
+			}
+			rest := strings.TrimPrefix(cleanKey, "chunks/")
+			uploadID, _, hasSub := strings.Cut(rest, "/")
+			if uploadID == "" || !hasSub {
+				continue
+			}
+			if activeSessions[uploadID] {
+				// 写进 referenced 供 CleanRemotePresignOrphans 删除前二次复核同源拦截
+				referenced[strings.TrimSuffix(o.Key, "/")] = true
+				continue
+			}
+			if o.ModTime.After(cutoff) {
+				continue
+			}
+			orphanKeys = append(orphanKeys, o.Key)
+			chunkOrphans++
+		}
+		if chunkOrphans > 0 {
+			logger.Info("remote chunks/ orphan objects detected", zap.Int("count", chunkOrphans))
+		}
 	}
 	return orphanKeys, referenced, nil
 }

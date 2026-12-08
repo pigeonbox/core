@@ -46,8 +46,28 @@ import (
 // 30 分钟：够用户从邮件点进来，不够让一封躺了三天的转发邮件变成可用凭据。
 const resetTokenTTL = 30 * time.Minute
 
-// resetPasswordMinLen 新口令最小长度（找回路径的兜底；与注册/改密同口径）。
-const resetPasswordMinLen = 6
+// resetEmailThrottleWindow 同一邮箱找回密码发信冷却窗（core#269）：
+// 防止匿名反复提交已知邮箱触发邮件轰炸；冷却期内仍对外恒返回成功（防账号枚举）。
+var resetEmailThrottleWindow = 2 * time.Minute
+
+func (s *Service) allowPasswordResetEmail(userID uint, now time.Time) bool {
+	if resetEmailThrottleWindow <= 0 {
+		return true
+	}
+	s.resetThrottleMu.Lock()
+	defer s.resetThrottleMu.Unlock()
+	if s.resetLastSent == nil {
+		s.resetLastSent = make(map[uint]time.Time)
+	}
+	if last, ok := s.resetLastSent[userID]; ok && now.Sub(last) < resetEmailThrottleWindow {
+		return false
+	}
+	s.resetLastSent[userID] = now
+	return true
+}
+
+// resetPasswordMinLen 复用统一口令策略下限（core#259）。
+const resetPasswordMinLen = utils.MinPasswordLen
 
 // ResetTokenBadError 找回令牌无效/过期/已使用（40014）。
 //
@@ -91,11 +111,23 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email string) error 
 		return nil
 	}
 
+	// core#269：按用户/邮箱节流——冷却窗内静默跳过（对外仍恒成功防枚举）。
+	now := time.Now()
+	if !s.allowPasswordResetEmail(u.ID, now) {
+		logger.CtxWarn(ctx, "password reset throttled for user", "user_id", u.ID)
+		return nil
+	}
+
+	// 只保留一个未用 token（core#269）：签发新链接前作废该用户历史未用令牌。
+	if err := s.resetRepo.InvalidateAllForUser(ctx, u.ID, now); err != nil {
+		logger.CtxWarn(ctx, "invalidate prior password reset tokens failed", "user_id", u.ID, "err", err)
+	}
+
 	plain := uidgen.RandomHex(32)
 	row := &model.PasswordResetToken{
 		UserID:    u.ID,
 		TokenHash: encoding.Sha256(plain),
-		ExpiresAt: time.Now().Add(resetTokenTTL),
+		ExpiresAt: now.Add(resetTokenTTL),
 	}
 	if err := s.resetRepo.Create(ctx, row); err != nil {
 		logger.CtxWarn(ctx, "persist password reset token failed", "user_id", u.ID, "err", err)
@@ -138,8 +170,8 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 	if token == "" {
 		return &ResetTokenBadError{}
 	}
-	if len(newPassword) < resetPasswordMinLen {
-		return errParam(fmt.Sprintf("新密码至少 %d 位", resetPasswordMinLen))
+	if err := utils.ValidatePassword(newPassword, ""); err != nil {
+		return errParam(err.Error())
 	}
 	if s.resetRepo == nil {
 		return &ResetTokenBadError{}

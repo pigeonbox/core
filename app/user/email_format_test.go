@@ -46,7 +46,7 @@ func TestCreate_RejectsMalformedEmail(t *testing.T) {
 
 	// 合法邮箱照常建号（别把好输入一起挡了）
 	_, err = svc.Create(ctx, &CreateUserReq{
-		Username: "gooduser", Email: "good@example.com", Password: "x",
+		Username: "gooduser", Email: "good@example.com", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 }
@@ -55,7 +55,7 @@ func TestCreate_RejectsMalformedEmail(t *testing.T) {
 func TestCreate_EmptyEmailUnchanged(t *testing.T) {
 	svc := newTestService(t)
 	_, err := svc.Create(context.Background(), &CreateUserReq{
-		Username: "noemail", Email: "", Password: "x",
+		Username: "noemail", Email: "", Password: "StrongPassword!1",
 	})
 	require.NoError(t, err)
 }

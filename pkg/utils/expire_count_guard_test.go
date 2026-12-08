@@ -18,6 +18,10 @@
 package utils
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pigeonbox/core/conf"
@@ -86,4 +90,49 @@ func TestCalculateExpireCountFallback(t *testing.T) {
 			"count+%d 必须归一为 -1（入口已拒绝，兜底防漏网写出 0/负值）", v)
 	}
 	assert.Equal(t, -1, CalculateExpireCount("day", 5))
+}
+
+// TestAllCalculateExpireCountCallersGuardCountLowerBound core#262 机械守卫：
+// 全仓所有调用 CalculateExpireCount 的非测试源文件必须同步调用 CheckCountExpireValue，
+// 防止新入口或分片通道漏掉下界检查导致 count+0/负数静默落成无限次。
+func TestAllCalculateExpireCountCallersGuardCountLowerBound(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(root, "go.mod"))
+
+	var checked int
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "bin", "data", "node_modules":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		if strings.HasSuffix(filepath.ToSlash(p), "pkg/utils/expire.go") {
+			return nil
+		}
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		src := string(raw)
+		if !strings.Contains(src, "CalculateExpireCount(") {
+			return nil
+		}
+		checked++
+		if !strings.Contains(src, "CheckCountExpireValue(") {
+			rel, _ := filepath.Rel(root, p)
+			t.Errorf("%s 调用了 CalculateExpireCount 但未调用 CheckCountExpireValue（core#262）", rel)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, checked, 3, "守卫至少应扫到多个分享/分片入口")
 }

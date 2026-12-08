@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"strconv"
 	"strings"
@@ -127,14 +126,11 @@ func ShareText(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	// XSS 防护：对文本内容进行 HTML 转义。
-	// E2E 密文分享跳过转义（base64 密文无需转义，转义会破坏解密）
-	// encrypted 为契约字段（v0.6.0 起；此前 DefaultPostForm 直读）
+	// 原文入库（core#258）：前端已通过 Vue 文本插值（无 v-html）转义渲染，
+	// 下载接口响应 text/plain + attachment；此前入库前 html.EscapeString 会永久
+	// 破坏代码片段/命令里的 < > & " '，且与 MCP 通道存原文的行为割裂。
 	encrypted := req.Encrypted != nil && *req.Encrypted
 	safeText := req.Text
-	if !encrypted {
-		safeText = html.EscapeString(req.Text)
-	}
 
 	// 获取用户ID（如果有）
 	var userID *uint
