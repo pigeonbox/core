@@ -107,9 +107,12 @@ func touchLastUsed(ctx context.Context, keyID uint, ip string) (ran bool, err er
 
 // ===== Per-Key 独立限流（波次3：防单把 Key 被盗后高速滥用）=====
 
-// perKeyLimiters 每 Key 独立令牌桶，qps/burst 取工厂时刻的全局配置（与历史
-// LoadOrStore 时机一致：既有条目不随配置热更，新条目取当前值）。进程内计数
-// （多实例各自限）；空闲 1h 回收（吊销 Key 不再产生访问后条目自动消亡）。
+// perKeyLimiters 每 Key 独立令牌桶。进程内计数（多实例各自限）；空闲 1h 回收
+// （吊销 Key 不再产生访问后条目自动消亡）。
+//
+// 2026-12-08 起速率不再冻结在条目里：判定走 KeyedLimiterOf.AllowWithRate，
+// qps/burst 是每次调用的入参（见 allowPerKey）。构造函数里的工厂只服务
+// Get/Len 这类无速率入口。
 func newPerKeyLimiters() *ratelimit.KeyedLimiterOf[uint] {
 	return ratelimit.NewKeyedLimiterOf[uint](
 		func() ratelimit.Limiter {
@@ -117,10 +120,16 @@ func newPerKeyLimiters() *ratelimit.KeyedLimiterOf[uint] {
 			if burst <= 0 {
 				burst = 2 * qps
 			}
-			return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
+			return newPerKeyBucket(qps, burst)
 		},
 		ratelimit.WithIdleTTL[uint](time.Hour),
 	)
+}
+
+// newPerKeyBucket 造单 Key 令牌桶。**包级变量**：热路径改走 AllowWithRate 后桶由
+// 本次判定现造，单测注入假时钟桶的挂点必须在这里（只换托管实例已拦不住）。
+var newPerKeyBucket = func(qps, burst int) ratelimit.Limiter {
+	return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
 }
 
 var perKeyLimiters = newPerKeyLimiters()
@@ -135,11 +144,22 @@ func perKeyQPS() (int, int) {
 
 // allowPerKey 单 Key 令牌桶。进程内计数（与 Touch 节流同语义，多实例各自限），
 // qps<=0 视为不限（与历史签名语义一致，配置读取收口在 perKeyQPS）。
+//
+// 2026-12-08 改 Allow → AllowWithRate：此前 qps/burst 在条目创建时冻结，管理台
+// 把某把 Key 的配额**调低**后，该 Key 仍按旧额度跑到空闲淘汰（1h）才换桶——被盗
+// Key 的止损被这段延迟拖住；调高同样要等新条目。现在速率是每次判定的入参：
+// 配置一改，该 Key 下一条请求即按新额度判，其余 Key 的桶与余量完全不受影响。
 func allowPerKey(keyID uint) bool {
-	if qps, _ := perKeyQPS(); qps <= 0 {
+	qps, burst := perKeyQPS()
+	if qps <= 0 {
 		return true
 	}
-	return perKeyLimiters.Allow(keyID)
+	if burst <= 0 {
+		burst = 2 * qps
+	}
+	return perKeyLimiters.AllowWithRate(keyID, localLimiterSig(qps, burst), func() ratelimit.Limiter {
+		return newPerKeyBucket(qps, burst)
+	})
 }
 
 // ===== 持久化能力（注入式：pkg 不依赖 repo/db/dao，composition root 装配）=====

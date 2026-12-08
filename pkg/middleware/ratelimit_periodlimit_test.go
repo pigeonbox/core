@@ -79,8 +79,13 @@ func newPeriodTestRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client) {
 		Addr:          mr.Addr(),
 		MaxRetries:    -1,
 		DialerRetries: 1,
-		DialTimeout:   10 * time.Millisecond,
-		ReadTimeout:   2 * time.Second,
+		// 拨号预算 500ms（2026-12-07 由 10ms 抬升）：快速失败的真正依据是
+		// MaxRetries=-1 + DialerRetries=1（不重试），拨号预算只兜病态挂死；
+		// 10ms 在 CI 全量并行（多包同跑、CPU 争抢）下会把调度延迟当成故障——
+		// 实测健康期命令 i/o timeout ⇒ 计数少一次 ⇒ 判据偶发红。拒绝连接
+		// （miniredis 已关）仍是立即返回，不走预算。
+		DialTimeout: 500 * time.Millisecond,
+		ReadTimeout: 2 * time.Second,
 	})
 	t.Cleanup(func() { _ = c.Close() })
 	return mr, c
@@ -238,7 +243,8 @@ func TestRateLimiter_PeriodLimit_SetRedisDegradeAndRecover(t *testing.T) {
 //
 // 本地桶取 Burst=1：故障期的判定时序必须远小于本地桶的补币周期
 // （qps=5 ⇒ 200ms 一枚），否则两次调用之间补回令牌会把「burst 用尽应拒」
-// 变成时序竞态（DialTimeout=10ms 已把单次故障命令压到 ~20ms，留 10 倍余量）。
+// 变成时序竞态（故障期是「连接被拒」→ 立即返回；拨号预算 500ms 只兜病态挂死，
+// 不参与拒绝连接路径 ⇒ 单次故障命令仍在毫秒级，留足余量）。
 //
 // 负对照：
 //   - 撤 Unknown/err 回退（把 Unknown 当放行）⇒ 故障期第 2 次请求（本地桶

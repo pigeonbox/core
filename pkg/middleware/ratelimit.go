@@ -128,7 +128,9 @@ type RateLimiter struct {
 	// ⇒ 读侧用 RLock 才能既无竞态又不让限流串行化。
 	mu sync.RWMutex
 	// limiters 各 scope 的 per-IP 桶托管（oekit KeyedLimiter：TTL 自动清死桶，
-	// 替代旧手搓双层 map + lastAccess 追踪 + GC 协程）
+	// 替代旧手搓双层 map + lastAccess 追踪 + GC 协程）。
+	// 构造后**实例不再替换**（2026-12-07）：速率随请求热更走 AllowWithRate，
+	// 见 buildLimiters / allowLocal。
 	limiters map[scope]*ratelimit.KeyedLimiter
 	blocked  map[string]time.Time // "scope|ip" → 封禁截止
 	cfg      RateLimitConfig
@@ -137,7 +139,7 @@ type RateLimiter struct {
 
 	// —— allowRedis 的组合判定器缓存（redisx.ResilientLimiter，per-scope 实例）——
 	// 专用小锁：热路径只碰这张小 map，不占 rl.mu（避免与配置快照的读写锁
-	// 争用，也避免与 getLimiter 的写锁反序嵌套）。
+	// 争用，也避免与桶托管的读锁反序嵌套）。
 	periodMu       sync.Mutex
 	periodLimiters map[scope]*resilientEntry
 
@@ -152,7 +154,7 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 		cfg:            cfg,
 		periodLimiters: map[scope]*resilientEntry{},
 	}
-	rl.rebuildLimiters(cfg)
+	rl.buildLimiters(cfg)
 	// 后台定期清理封禁表（client 桶的空闲清理由 KeyedLimiter 自管，见 gc）；
 	// loop.Run 托管生命周期（ctx 取消可打断+RunSafeLabeled panic 归因+Wait 排水）
 	gcCtx, cancel := context.WithCancel(context.Background())
@@ -162,30 +164,75 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	return rl
 }
 
-// rebuildLimiters 按 cfg 建 4 个 scope 的 per-IP 桶托管（重建前 Close 旧实例，
-// 停其自管清理协程）。工厂闭包捕获造桶当时的 qps/burst、不回头读 rl.cfg：
-// 热更走整体重建（UpdateConfig），与旧实现「清空现有 limiter 让新配置生效」
-// 同语义；且工厂锁自由，避免 KeyedLimiter 内部锁与 rl.mu 反序嵌套死锁。
-func (rl *RateLimiter) rebuildLimiters(cfg RateLimitConfig) {
-	for _, s := range []scope{scopeGlobal, scopeUpload, scopeDownload, scopeLogin} {
-		qps := s.qpsOf(cfg)
-		if qps <= 0 {
-			qps = 1
-		}
-		burst := cfg.Burst
-		if burst <= 0 {
-			burst = qps
-		}
-		if old := rl.limiters[s]; old != nil {
-			// concurrency v0.42 起 Close(ctx) error：ctx 暂不参与有界化（停机即关 done、
-			// 清扫循环经 select 立即退出，无排空窗口）⇒ 热更路径没有请求域 ctx，用 Background；
-			// 返回值恒 nil，显式忽略。
-			_ = old.Close(context.Background())
-		}
+// allScopes 全部限流维度（构造期枚举；Stats 仍按托管集合遍历，二者集合相同）。
+var allScopes = []scope{scopeGlobal, scopeUpload, scopeDownload, scopeLogin}
+
+// buildLimiters 为每个 scope 建一次 per-IP 桶托管，**此后不再替换**。
+//
+// 2026-12-07 结构收编（原实现每次 UpdateConfig 全量 rebuild）：保存任意一项限流
+// 配置都会 Close 旧实例、重建 4 个 KeyedLimiter ⇒ **所有 IP 的令牌桶被清零**，
+// 等于给全部客户端重发一份满额突发（正常客户端被「突然又能刷一波」，攻击者只要
+// 撞上管理台保存窗口就多拿一轮配额）。现改为「托管只建一次 + 速率随请求热更」：
+// 每次判定把当前 (qps, burst) 作为速率签名交给 KeyedLimiter.AllowWithRate——签名
+// 一致 ⇒ 用现桶、余量保留；不一致 ⇒ **只重建该 IP 的桶**（concurrency v0.44 的正解
+// 入口）。未变化的 IP、未变化的 scope 完全不受影响。
+//
+// 工厂只服务 Get/Len 这类无速率入口，捕获构造期配置（判定热路径不再走它）。
+func (rl *RateLimiter) buildLimiters(cfg RateLimitConfig) {
+	for _, s := range allScopes {
+		qps, burst := localLimiterParams(s, cfg)
 		rl.limiters[s] = ratelimit.NewKeyedLimiter(func() ratelimit.Limiter {
 			return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
 		}, limiterIdleTTL)
 	}
+}
+
+// localLimiterParams 归一某 scope 的本地桶参数：qps<=0 兜底 1（配置缺省），
+// burst<=0 兜底 qps（沿用原重建路径口径）。
+func localLimiterParams(s scope, cfg RateLimitConfig) (qps, burst int) {
+	qps = s.qpsOf(cfg)
+	if qps <= 0 {
+		qps = 1
+	}
+	burst = cfg.Burst
+	if burst <= 0 {
+		burst = qps
+	}
+	return qps, burst
+}
+
+// (qps, burst) 打包成速率签名的两段位宽/掩码。
+const (
+	limiterSigBits = 31
+	limiterSigMask = 1<<limiterSigBits - 1
+)
+
+// localLimiterSig 把 (qps, burst) 编码成 KeyedLimiter 的速率元数据。库内对该值
+// 只做相等比较，故两段打包即可：任一参数变化都换签名 ⇒ 该 IP 下次请求换新桶。
+// 段上限 2^31-1（每秒 21 亿次请求的限流值物理上不可达），超出按上限截断。
+func localLimiterSig(qps, burst int) int64 {
+	clamp := func(v int) int64 {
+		if v < 1 {
+			v = 1
+		}
+		if v > limiterSigMask {
+			v = limiterSigMask
+		}
+		return int64(v)
+	}
+	return clamp(qps)<<limiterSigBits | clamp(burst)
+}
+
+// allowLocal 内存桶判定：按当前配置速率取该 IP 在本 scope 的配额。
+func (rl *RateLimiter) allowLocal(s scope, ip string, cfg RateLimitConfig) bool {
+	kl := rl.limiterFor(s)
+	if kl == nil {
+		return true
+	}
+	qps, burst := localLimiterParams(s, cfg)
+	return kl.AllowWithRate(ip, localLimiterSig(qps, burst), func() ratelimit.Limiter {
+		return ratelimit.NewTokenBucket(rate.Limit(qps), burst)
+	})
 }
 
 // SetRedis 注入 Redis（use_redis=true 时启用分布式固定窗口）
@@ -201,13 +248,14 @@ func (rl *RateLimiter) SetRedis(rdb *redis.Client) {
 	rl.rdb = newRedisCmds(rdb)
 }
 
-// UpdateConfig 热更新配置
+// UpdateConfig 热更新配置。
+//
+// 2026-12-07 起**不再重建桶托管**：速率是每次判定的入参（见 buildLimiters），
+// 这里只换配置快照 ⇒ 新配置下一条请求即生效，且不波及任何已存在的 IP 桶。
 func (rl *RateLimiter) UpdateConfig(cfg RateLimitConfig) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	rl.cfg = cfg
-	// 整体重建，让新配置即刻生效（同旧实现的清空语义）
-	rl.rebuildLimiters(cfg)
 }
 
 // Stop 停止封禁表清扫循环与各 scope 桶托管的自管清理
@@ -253,15 +301,12 @@ func (rl *RateLimiter) snapshotRedis() *redisCmds {
 	return rl.rdb
 }
 
-// getLimiter 获取（或由 KeyedLimiter 惰性创建）某 IP 在某 scope 下的桶
-func (rl *RateLimiter) getLimiter(s scope, ip string) ratelimit.Limiter {
-	rl.mu.Lock()
-	kl := rl.limiters[s]
-	rl.mu.Unlock()
-	if kl == nil {
-		return nil
-	}
-	return kl.Get(ip)
+// limiterFor 取某 scope 的桶托管。map 构造后不再写，读侧仍走读锁——Stop 会
+// Close 实例，与关闭并发时不应读到被重新赋值的托管。
+func (rl *RateLimiter) limiterFor(s scope) *ratelimit.KeyedLimiter {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+	return rl.limiters[s]
 }
 
 // blockKey 封禁/Redis 计数的组合键
@@ -275,8 +320,10 @@ func (rl *RateLimiter) isBlocked(ctx context.Context, s scope, ip string) bool {
 			return true
 		}
 	}
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+	// 只读封禁表：此前用写锁（Lock）跑热路径 ⇒ 同一时刻的请求被串行化。
+	// 2026-12-07 降为读锁（写侧 addBlock/gc/Stop 仍持写锁）。
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
 	until, ok := rl.blocked[key]
 	return ok && until.After(time.Now())
 }
@@ -315,12 +362,18 @@ type resilientEntry struct {
 	client *redis.Client // 构建时的 store（redis.Scripter 的具体载体）
 }
 
-// localAdapter 把 concurrency ratelimit.Limiter（Allow() bool，TokenBucket 的
-// 接口形态）适配到 redisx LocalLimiter（AllowN(now, n)——与 x/time/rate 同形）。
-// 忽略 now/n（桶自身管时钟与令牌数），只保留放行判定。
-type localAdapter struct{ l ratelimit.Limiter }
+// localAdapter 把本地桶判定适配到 redisx LocalLimiter（AllowN(now, n)——与
+// x/time/rate 同形）。忽略 now/n（桶自身管时钟与令牌数），**每次判定现取配置
+// 快照**：Redis 降级期间同样吃速率热更（2026-12-07 起不再冻结建 adapter 时的配额）。
+type localAdapter struct {
+	rl  *RateLimiter
+	s   scope
+	key string
+}
 
-func (a localAdapter) AllowN(now time.Time, n int) bool { return a.l.Allow() }
+func (a localAdapter) AllowN(time.Time, int) bool {
+	return a.rl.allowLocal(a.s, a.key, a.rl.snapshotCfg())
+}
 
 // observeFallback 构造 ResilientLimiter 的降级观测闭包：计数（metrics 恒增）
 // + 节流日志（Redis 故障期间每次请求都降级，Warn 60s 至多一条，高频面交给
@@ -345,11 +398,11 @@ func observeFallback(s scope) func(redisxratelimit.Source) {
 // 兜底，redisx #118 的 ResilientLimiter——阶段 2 收编：三态降级口径与来源
 // 观测上收上游单源，本仓只留配置映射与观测接线）。
 //
-// 阶段 1 手拼的「Unknown ⇒ getLimiter().Allow()」降级分支被上游
+// 阶段 1 手拼的「Unknown ⇒ 本地桶 Allow()」降级分支被上游
 // decideFallback 等价接管；语义对照（阶段 1 用例全部保留作回归锁）：
 //   - Allowed/HitQuota ⇒ 放行；OverQuota ⇒ 拒（addBlock 双层封禁不动）；
 //   - Unknown（Redis 故障/ctx 超时）且有本地桶 ⇒ SourceLocalFallback 按桶判
-//     （与手拼版 getLimiter().Allow() 同一批 KeyedLimiter per-IP 桶）；
+//     （与内存路径同一批 KeyedLimiter per-IP 桶，且同样吃速率热更）；
 //   - Unknown 且桶缺失（scope 未注册，理论不可达）⇒ FailModeOpen 放行
 //     （与手拼版 `limiter == nil || limiter.Allow()` 的 nil→true 同口径）；
 //   - Redis 恢复后下一次判定自动切回 SourceRedis（上游无探活后台，故障期
@@ -368,10 +421,7 @@ func (rl *RateLimiter) resilientFor(s scope, quota int64, client *redis.Client) 
 	dist := redisxratelimit.NewPeriodLimit(redisWindowPeriod, quota, client, redisCountKeyPrefix(s),
 		redisxratelimit.WithPeriodAlign())
 	res := redisxratelimit.NewResilientLimiter(dist, func(key string) redisxratelimit.LocalLimiter {
-		if l := rl.getLimiter(s, key); l != nil {
-			return localAdapter{l: l}
-		}
-		return nil
+		return localAdapter{rl: rl, s: s, key: key}
 	}, redisxratelimit.WithFallbackMetrics(observeFallback(s)))
 	rl.periodLimiters[s] = &resilientEntry{res: res, quota: quota, client: client}
 	return res
@@ -409,8 +459,7 @@ func (rl *RateLimiter) allow(ctx context.Context, s scope, ip string) bool {
 	if rdb := rl.snapshotRedis(); cfg.UseRedis && rdb != nil {
 		ok = rl.allowRedis(ctx, rdb, s, ip)
 	} else {
-		limiter := rl.getLimiter(s, ip)
-		ok = limiter == nil || limiter.Allow()
+		ok = rl.allowLocal(s, ip, cfg)
 	}
 	if !ok {
 		rl.addBlock(ctx, s, ip)
@@ -440,8 +489,7 @@ func (rl *RateLimiter) ProbeAllow(ctx context.Context, s scope, probeIP string) 
 	if rdb := rl.snapshotRedis(); cfg.UseRedis && rdb != nil {
 		ok = rl.allowRedis(ctx, rdb, s, probeIP)
 	} else {
-		limiter := rl.getLimiter(s, probeIP)
-		ok = limiter == nil || limiter.Allow()
+		ok = rl.allowLocal(s, probeIP, cfg)
 	}
 	if !ok {
 		rl.addBlock(ctx, s, probeIP)
@@ -451,8 +499,10 @@ func (rl *RateLimiter) ProbeAllow(ctx context.Context, s scope, probeIP string) 
 
 // Stats 返回限流器运行状态（/admin/ratelimit/status 用）
 func (rl *RateLimiter) Stats() map[string]interface{} {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+	// 只读快照（2026-12-07 同步降为读锁）：此前管理台状态查询持写锁，与全部
+	// 限流热路径互斥。
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
 	active := map[string]int{}
 	for s, kl := range rl.limiters {
 		active[string(s)] = kl.Len()
