@@ -701,6 +701,7 @@
       "title": "限流器：维度隔离、突发容量、周期配额、降级与并发",
       "verdict": "按 IP/scope 维度计数；关闭即放行；周期配额用满写锁定标记；Redis 降级回落本地桶且可自动恢复；配置热更只换快照不重建桶托管（无关配置变更不清空既有额度，改速率/突发按 IP 惰性生效）",
       "tests": [
+        "pkg/middleware/apikey_test.go::TestAllowPerKey_ConfigHotUpdateAppliesToExistingKey",
         "pkg/middleware/apikey_test.go::TestAllowPerKey_TokenBucket",
         "pkg/middleware/apikey_test.go::TestOptionalAPIKey_LockoutAfterMaxFailures",
         "pkg/middleware/apikey_test.go::TestOptionalAPIKey_PerKeyRateLimit_429",

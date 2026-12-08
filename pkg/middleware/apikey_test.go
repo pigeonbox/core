@@ -20,6 +20,7 @@ import (
 	"github.com/pigeonbox/core/repo/db/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 
 	"github.com/oekit/pkg/encoding"
@@ -251,15 +252,16 @@ func TestAllowPerKey_TokenBucket(t *testing.T) {
 		APIToken: conf.APITokenConfig{Enabled: true, PerKeyQPS: 1, PerKeyBurst: 1},
 	}})
 	t.Cleanup(func() { conf.SetGlobalConfig(nil) })
-	// 假时钟确定性驱动（concurrency v0.12.0 TokenBucket WithTokenClock）
+	// 假时钟确定性驱动（concurrency v0.12.0 TokenBucket WithTokenClock）。
+	// 2026-12-08 起判定走 AllowWithRate（桶由本次判定现造）⇒ 注入点从「换托管
+	// 实例」挪到 newPerKeyBucket（换实例已拦不住现造的桶）。
 	cur := time.Now()
 	clock := func() time.Time { return cur }
-	orig := perKeyLimiters
-	perKeyLimiters = ratelimit.NewKeyedLimiterOf[uint](
-		func() ratelimit.Limiter { return ratelimit.NewTokenBucket(1, 1, ratelimit.WithTokenClock(clock)) },
-		ratelimit.WithIdleTTL[uint](time.Hour),
-	)
-	t.Cleanup(func() { perKeyLimiters = orig })
+	origBucket := newPerKeyBucket
+	newPerKeyBucket = func(qps, burst int) ratelimit.Limiter {
+		return ratelimit.NewTokenBucket(rate.Limit(qps), burst, ratelimit.WithTokenClock(clock))
+	}
+	t.Cleanup(func() { newPerKeyBucket = origBucket })
 
 	assert.True(t, allowPerKey(400001), "首次消耗桶内令牌")
 	assert.False(t, allowPerKey(400001), "桶空即拒")
@@ -270,6 +272,37 @@ func TestAllowPerKey_TokenBucket(t *testing.T) {
 		APIToken: conf.APITokenConfig{Enabled: true},
 	}})
 	assert.True(t, allowPerKey(400002), "qps=0 视为不限")
+}
+
+// TestAllowPerKey_ConfigHotUpdateAppliesToExistingKey 配置热更对**已存在**的 Key
+// 立即生效（2026-12-08 改 AllowWithRate 的回归锁）。
+//
+// 回退到 Allow（速率冻结在条目里）时：burst 从 1 调到 5 后既有条目仍按旧桶判，
+// 后面的 5 连放行断言必红。
+func TestAllowPerKey_ConfigHotUpdateAppliesToExistingKey(t *testing.T) {
+	setCfg := func(qps, burst int) {
+		conf.SetGlobalConfig(&conf.AppConfiguration{Security: conf.SecurityConfig{
+			APIToken: conf.APITokenConfig{Enabled: true, PerKeyQPS: qps, PerKeyBurst: burst},
+		}})
+	}
+	setCfg(1, 1)
+	t.Cleanup(func() { conf.SetGlobalConfig(nil) })
+	const keyID = uint(400101)
+
+	require.True(t, allowPerKey(keyID))
+	require.False(t, allowPerKey(keyID), "burst=1 已用尽")
+
+	// 调高 burst：既有 Key 下一条请求即换新桶（旧实现要等空闲 1h 淘汰）
+	setCfg(1, 5)
+	for i := 0; i < 5; i++ {
+		assert.True(t, allowPerKey(keyID), "burst 抬到 5 后第 %d 个应放行", i+1)
+	}
+	assert.False(t, allowPerKey(keyID), "新 burst 同样会用尽")
+
+	// 调低：立即收紧（被盗 Key 的止损不再拖到空闲淘汰）
+	setCfg(1, 1)
+	assert.True(t, allowPerKey(keyID), "收紧后第一条按新桶放行")
+	assert.False(t, allowPerKey(keyID), "收紧后第二条即拒")
 }
 
 func TestOptionalAPIKey_PerKeyRateLimit_429(t *testing.T) {
