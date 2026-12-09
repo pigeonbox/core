@@ -19,10 +19,10 @@ require (
 	github.com/oagentkit/guardx v0.30.1
 	github.com/oagentkit/runtime v0.14.1
 	github.com/oekit/authx v0.17.1
-	github.com/oekit/concurrency v0.44.1
+	github.com/oekit/concurrency v0.45.0
 	github.com/oekit/core v0.23.0
 	github.com/oekit/gormx v0.17.0
-	github.com/oekit/pkg v0.75.0
+	github.com/oekit/pkg v0.76.0
 	github.com/oekit/redisx v0.20.0
 	github.com/pigeonbox/contracts v0.27.0
 	github.com/pkg/sftp v1.13.13
