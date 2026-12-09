@@ -587,13 +587,29 @@ var (
 	defaultLimiter   *RateLimiter
 )
 
-// InitDefaultRateLimiter 初始化默认限流器
+// InitDefaultRateLimiter 初始化默认限流器。
+//
+// ⚠️ **复用已存在实例**（2026-12-09 修）：此前本函数总是**新造**一个实例并覆盖
+// 全局指针。装配期若有人先调过 GetDefaultRateLimiter（惰性造实例 A），再走到这里
+// 就会造出实例 B 并覆盖指针 ⇒ **A 与 B 互不相干**：
+//   - 跑流量的是 B（bootstrap 的中间件闭包持有 B）；
+//   - 管理端 /admin/ratelimit/* 拿的是 A（wiring 早于本函数调用时已取走）。
+//
+// 于是管理台改配置改的是 A ⇒ **配置改了不起作用**（回读正常、流量不受限、
+// 桶从未被创建 ⇒ active_clients 恒 0），限流面实际处于「形同虚设」状态。
+//
+// ⇒ 改为：已存在实例就**原地换配置**（UpdateConfig 语义，桶托管不换 ⇒ 已发放的
+// 额度与引用都不受影响），不存在才新造。这样无论调用顺序如何，全局只有一个实例。
 func InitDefaultRateLimiter(cfg RateLimitConfig) *RateLimiter {
-	rl := NewRateLimiter(cfg)
 	defaultLimiterMu.Lock()
-	defaultLimiter = rl
-	defaultLimiterMu.Unlock()
-	return rl
+	defer defaultLimiterMu.Unlock()
+	if defaultLimiter == nil {
+		defaultLimiter = NewRateLimiter(cfg)
+		return defaultLimiter
+	}
+	// 已存在：原地换配置快照（不重建桶托管，见 UpdateConfig 的 2026-12-07 语义）
+	defaultLimiter.UpdateConfig(cfg)
+	return defaultLimiter
 }
 
 // GetDefaultRateLimiter 获取默认限流器
