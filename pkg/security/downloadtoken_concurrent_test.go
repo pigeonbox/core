@@ -26,6 +26,17 @@ import (
 func TestDownloadTokenSecretConcurrentSetAndUse(t *testing.T) {
 	defer SetDownloadTokenSecret("l8-concurrent-secret-32chars-long!!")
 
+	// 密钥必须在**启动 goroutine 之前**注入好（2026-12-11 修）。
+	//
+	// 原实现只在 defer 里设置 ⇒ 依赖「同包其他测试先跑过并已注入密钥」。
+	// 而 downloadTokenSecretPtr 初值是 nil（生产语义：未注入），Go 又按**文件名
+	// 字母序**跑测试 ⇒ downloadtoken_concurrent_test.go 排在 security_test.go
+	// **之前** ⇒ 读侧 goroutine 若先于写侧被调度，就读到 nil ⇒
+	// GenerateDownloadToken 返回空串 ⇒ 断言「token 为空 / 校验失败」红。
+	// 本地整包常绿、CI 偶发红 ⇒ 属**执行顺序 + 调度**共同决定的间歇红。
+	// ⇒ 显式先注入，把「不依赖其他测试」变成用例自身的性质。
+	SetDownloadTokenSecret("l8-concurrent-secret-32chars-long!!")
+
 	stop := make(chan struct{})
 	var writers sync.WaitGroup
 	var readers sync.WaitGroup
