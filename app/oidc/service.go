@@ -26,6 +26,7 @@ import (
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/gormx"
 	"github.com/oekit/pkg/cache"
+	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/httpjson"
 	"github.com/oekit/pkg/secretx"
 	"github.com/pigeonbox/core/internal/authn"
@@ -571,6 +572,7 @@ func (s *Service) recoverConcurrentUser(ctx context.Context, claims idClaims) (*
 // "user-0001-xxx" 与 "user-0001-yyy"）就会撞用户名/占位邮箱 ⇒ 后者建号失败
 // （唯一索引冲突）。改用 sha256 指纹 ⇒ 与长度无关、且不同 sub 不碰撞。
 func oidcSubFingerprint(sub string) string {
-	sum := sha256.Sum256([]byte(sub))
-	return hex.EncodeToString(sum[:8])
+	// 收编 oekit/pkg/encoding.Sha256Hex（2026-12-11）：与手写口径逐字节等价。
+	// 截断长度（8 字节）**保持不变** —— 这是已落库的指纹格式，改长度即改口径。
+	return encoding.Sha256Hex([]byte(sub))[:8*2]
 }

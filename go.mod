@@ -16,7 +16,7 @@ require (
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/oagentkit/guardx v0.30.1
+	github.com/oagentkit/guardx v0.31.0
 	github.com/oagentkit/runtime v0.14.1
 	github.com/oekit/authx v0.17.2
 	github.com/oekit/concurrency v0.45.0

@@ -45,9 +45,20 @@ func (f *fakeDriver) size() int {
 	return len(f.data)
 }
 
+// record 的调用方**已持有** f.mu（Write/WriteStream/Read/Reader/Stat/
+// Delete/RemoveAll/Presign 各自持锁后再调）⇒ record 内部不得再加锁
+// （sync.Mutex 不可重入，加锁即死锁）。
 func (f *fakeDriver) record(call string) { f.calls = append(f.calls, call) }
 
+// hasCall 带锁读 f.calls：与 get/size 同款纪律。
+//
+// 竞态来源：MergeChunks 异步起 goroutine 跑 CleanChunks → driver.RemoveAll
+// → record（**持锁**写 f.calls），而测试主 goroutine 同时 hasCall（裸读
+// f.calls）⇒ -race 判红（整仓并行跑时 CPU 负载改变时序才偶发，单包跑易漏）。
+// 本文件的既有注释已声明「fakeDriver 并发安全」，calls 的读侧漏锁是漏网。
 func (f *fakeDriver) hasCall(prefix string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, c := range f.calls {
 		if strings.HasPrefix(c, prefix) {
 			return true

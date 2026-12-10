@@ -2,12 +2,11 @@ package share
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sort"
 	"time"
 
+	"github.com/oekit/pkg/encoding"
 	"github.com/pigeonbox/core/pkg/authz"
 	"github.com/pigeonbox/core/pkg/logger"
 	"github.com/pigeonbox/core/repo/db/model"
@@ -108,12 +107,14 @@ func (s *Service) RecordPickupFailure(ctx context.Context, code, reason, channel
 // 为什么掺分享码：① 时间线只做**单分享内**的去重/判等，掺码后跨分享不可关联
 // （隐私更优）；② 拿到表的人没有码字典就无法对 IPv4 空间做彩虹表。
 // 空 IP（无可信代理解析）返回空指纹 ⇒ 聚合时按「来源未知」处理（不计数、不判等）。
+// failureSourceHash 失败来源指纹 = SHA-256(code\x00ip) 的 hex 前 32 位。
+// 收编 oekit/pkg/encoding.Sha256Hex（2026-12-11）：与手写口径逐字节等价，
+// 截断长度（32）保持不变 —— 这是**已落库的指纹格式**，改长度即改数据口径。
 func failureSourceHash(code, ip string) string {
 	if ip == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(code + "\x00" + ip))
-	return hex.EncodeToString(sum[:])[:32]
+	return encoding.Sha256Hex([]byte(code + "\x00" + ip))[:32]
 }
 
 // PickupTimeline 取某分享的取件时间线（owner 侧；成功+失败按时间序）。

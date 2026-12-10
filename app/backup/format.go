@@ -38,11 +38,11 @@
 package backup
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/oekit/pkg/encoding"
 )
 
 // FormatVersion 当前备份包格式版本。
@@ -134,9 +134,10 @@ var ErrUnsupportedDB = fmt.Errorf("当前仅支持 SQLite 的一致性快照；P
 var ErrRestoreNeedsConfirm = fmt.Errorf("恢复会替换数据库与对象，属破坏性操作：须显式确认")
 
 // sha256Hex 计算内容摘要（hex）。
+// 收编 oekit/pkg/encoding.Sha256Hex（2026-12-11）：与手写口径逐字节等价。
+// 备份包 manifest 里的对象摘要是**跨版本可比对**的数据格式 ⇒ 口径不可变。
 func sha256Hex(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex(b)
 }
 
 // safeEntryName 校验备份包内的条目名，返回**规范化**后的相对路径。
