@@ -18,12 +18,12 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/oagentkit/guardx v0.30.1
 	github.com/oagentkit/runtime v0.14.1
-	github.com/oekit/authx v0.17.1
+	github.com/oekit/authx v0.17.2
 	github.com/oekit/concurrency v0.45.0
-	github.com/oekit/core v0.23.0
-	github.com/oekit/gormx v0.17.0
+	github.com/oekit/core v0.23.1
+	github.com/oekit/gormx v0.17.1
 	github.com/oekit/pkg v0.76.0
-	github.com/oekit/redisx v0.20.0
+	github.com/oekit/redisx v0.20.2
 	github.com/pigeonbox/contracts v0.27.0
 	github.com/pkg/sftp v1.13.13
 	github.com/prometheus/client_golang v1.25.0
@@ -34,7 +34,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/studio-b12/gowebdav v0.13.0
 	go.uber.org/zap v1.28.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/net v0.63.0
 	golang.org/x/time v0.16.0
@@ -69,7 +69,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
-	github.com/klauspost/compress v1.20.3 // indirect
+	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/klauspost/crc32 v1.3.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect
@@ -79,7 +79,7 @@ require (
 	github.com/minio/md5-simd v1.1.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/oekit/logx v0.15.0 // indirect
+	github.com/oekit/logx v0.15.1 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect
