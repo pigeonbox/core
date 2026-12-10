@@ -2,12 +2,11 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"sync"
 	"time"
 
 	"github.com/oekit/pkg/cache"
+	"github.com/oekit/pkg/encoding"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -96,9 +95,12 @@ func getBlacklist() *tokenBlacklist {
 	return globalBlacklist
 }
 
+// tokenKey 黑名单键 = 前缀 + token 的 SHA-256 hex。
+// 收编 oekit/pkg/encoding.Sha256Hex（2026-12-11）：手写的 sha256.Sum256 +
+// hex.EncodeToString 与上游逐字节等价（见 pkg/utils/filehash_test.go 的判据），
+// 收编后哈希口径在上游单源，杜绝各处手写漂移。
 func tokenKey(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return "pb:jwt:bl:" + hex.EncodeToString(sum[:])
+	return "pb:jwt:bl:" + encoding.Sha256Hex([]byte(token))
 }
 
 // memBlacklistMax 内存兜底表容量上限（防无界增长；只影响降级窗口内写入量）

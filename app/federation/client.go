@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/httpjson"
 	"github.com/pigeonbox/core/pkg/outbound"
 )
@@ -79,8 +78,7 @@ func signPayload(priv ed25519.PrivateKey, payload []byte) string {
 // codeHash 口令 → SHA-256 hex。registry 不接触明文（公开确定性哈希；
 // 防枚举靠宣布侧熵门槛 + registry 解析限流，见包注释）。
 func codeHash(code string) string {
-	sum := sha256.Sum256([]byte(code))
-	return hex.EncodeToString(sum[:])
+	return encoding.Sha256Hex([]byte(code))
 }
 
 // do 发一次 HTTP+JSON 调用（走 **oekit/pkg/httpjson**：ctx 感知构造请求 →
