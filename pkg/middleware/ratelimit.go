@@ -13,7 +13,6 @@ package middleware
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -376,21 +375,32 @@ func (a localAdapter) AllowN(time.Time, int) bool {
 }
 
 // observeFallback 构造 ResilientLimiter 的降级观测闭包：计数（metrics 恒增）
-// + 节流日志（Redis 故障期间每次请求都降级，Warn 60s 至多一条，高频面交给
-// 计数器承担——core#83 阶段 2 的新观测面：降级不再静默）。
+// + 节流日志（Redis 故障期间每次请求都降级，高频面交给计数器承担——core#83
+// 阶段 2 的新观测面：降级不再静默）。
+//
+// 节流收编 concurrency v0.45.0 的 ratelimit.Realert（#458），替代此前手写的
+// lastWarn CAS 节流。相对手写版的语义增量：
+//   - 首报 + 每 60s 窗口重报一次（失败还在持续，不能静音——手写版同款窗口锚，
+//     但被抑制的事件数会丢）；
+//   - 被抑制事件**按 source 累计计数**，日志带 suppressed 字段——能区分
+//     「偶发一次」与「持续降级 N 次」（手写版静默窗口内的次数无处可查）；
+//   - 按 source 分键：每种降级源各自首报（手写版 per-scope 一个窗口，
+//     不同 source 共享节流）。
+//
+// 并发语义（窗口内只放行一条）由库内互斥锁承担，不再依赖调用方 CAS。
 func observeFallback(s scope) func(redisxratelimit.Source) {
-	var lastWarn atomic.Int64
+	realert := ratelimit.NewRealert[redisxratelimit.Source](60*time.Second,
+		ratelimit.WithRealertMaxEntries(16))
 	return func(src redisxratelimit.Source) {
 		metrics.RecordRatelimitFallback(string(s), src.String())
-		now := time.Now().Unix()
-		if prev := lastWarn.Load(); prev >= now-60 {
-			return // 60s 内已打过
-		} else if !lastWarn.CompareAndSwap(prev, now) {
-			return // 并发路径已有人打过
+		count, ran := realert.Alert(src)
+		if !ran {
+			return // 窗口内静默：事件已并入累计，下次放行时带出来
 		}
 		logger.Warn("[ratelimit] Redis 不可用，限流降级本地桶判定",
 			zap.String("scope", string(s)),
-			zap.String("source", src.String()))
+			zap.String("source", src.String()),
+			zap.Int("suppressed", count-1)) // count 含本次 ⇒ 上次放行以来被抑制的次数
 	}
 }
 
