@@ -311,9 +311,10 @@
       "id": "AB-21",
       "class": "auth_bypass",
       "title": "下载令牌密钥的并发热更与签发/校验不得有数据竞争",
-      "verdict": "SetDownloadTokenSecret 与令牌签发/校验并发时无 DATA RACE（密钥以 atomic.Pointer 整体替换、读侧取快照）；撕裂的密钥会让令牌校验结果不可预期（潜伏竞态：密钥热更时触发）",
+      "verdict": "SetDownloadTokenSecret 与令牌签发/校验并发时无 DATA RACE（密钥以 atomic.Pointer 整体替换、读侧取快照）；撕裂的密钥会让令牌校验结果不可预期（潜伏竞态：密钥热更时触发）。另：并发用例**不得依赖同包其他测试已注入密钥**——密钥未注入时 GenerateDownloadToken 返回空串（生产语义：功能未启用），若读侧先于写侧被调度即得空令牌",
       "tests": [
-        "pkg/security/downloadtoken_concurrent_test.go::TestDownloadTokenSecretConcurrentSetAndUse"
+        "pkg/security/downloadtoken_concurrent_test.go::TestDownloadTokenSecretConcurrentSetAndUse",
+        "pkg/security/downloadtoken_order_test.go::TestDownloadTokenSecretConcurrentIsOrderIndependent"
       ]
     },
     {
