@@ -217,18 +217,6 @@ func (s *Service) loadPersistedConfig(ctx context.Context) (*SystemConfig, error
 			zap.String("data", rec.Data), zap.Error(err))
 		return nil, err
 	}
-	// 陈旧键提示（2026-10-22 Wave B'）：p2p.direct 段已随直传编排层退役，
-	// json 解码会静默忽略它 —— 只配了 p2p.direct.registry_url 的存量用户会
-	// 静默失去在线名录。故在读取持久化原文时检出并响亮提示（含具体键名与
-	// 改法），不静默吞掉。
-	if stale, ok := detectStaleP2PDirect(rec.Data); ok {
-		logger.Warn("检测到陈旧配置 p2p.direct.*，已忽略；请把 registry_url 改配到 p2p.federation.registry_url",
-			zap.Strings("stale_keys", stale.qualifiedKeys()),
-			zap.String("stale_registry_url", stale.RegistryURL))
-	}
-	// 旧直传开关 presign_anonymous_enabled 退役（2026-10-26）：② 未设置时按 ①
-	// 推导策略（false→authenticated），避免「曾关闭匿名直传」的站点静默变开放。
-	applyLegacyPresignPolicy(cfg, rec.Data)
 	// 历史记录没有 user 段：unmarshal 后是 nil/零值，回退 yaml，
 	// 否则升级后会意外把注册当成"关闭"（2026-10-03 假开关接线时补）
 	if cfg.User == nil {

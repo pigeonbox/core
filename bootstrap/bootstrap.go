@@ -55,12 +55,6 @@ var (
 	config   *Config
 )
 
-// Bootstrap 应用程序启动入口(兼容入口,等价于无选项的 BootstrapWithOptions)。
-// configPath 为空时依次回退到 CONFIG_PATH 环境变量、默认 configs/config.yaml。
-func Bootstrap(configPath string) (*server.Hertz, error) {
-	return BootstrapWithOptions(configPath)
-}
-
 // BootstrapWithOptions 带函数选项的启动入口。
 // 可用选项见 options.go(如 WithStaticDir 覆盖前端静态资源目录)。
 func BootstrapWithOptions(configPath string, opts ...Option) (*server.Hertz, error) {

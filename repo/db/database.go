@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/oekit/gormx"
+	"github.com/oekit/gormx/postgresdrv"
 	"github.com/pigeonbox/core/conf"
 	"github.com/pigeonbox/core/repo/db/model"
 	"go.uber.org/zap"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -105,44 +105,42 @@ func buildMySQLDSN(cfg *conf.DatabaseConfig) string {
 }
 
 func Init(cfg *conf.DatabaseConfig) error {
-	var err error
-	var dialector gorm.Dialector
+	var (
+		db  *gorm.DB
+		err error
+	)
 
 	gormConfig := &gorm.Config{
 		Logger: newGormLogger(cfg, os.Stdout),
 	}
+	const (
+		poolMaxOpen     = 100
+		poolMaxIdle     = 10
+		poolConnMaxLife = time.Hour
+	)
 
 	switch cfg.Driver {
 	case "mysql":
-		dsn := buildMySQLDSN(cfg)
-		dialector = mysql.Open(dsn)
+		db, err = gormx.OpenMySQLDSN(buildMySQLDSN(cfg),
+			gormx.WithGormOptions(gormConfig),
+			gormx.WithConnectionPool(poolMaxOpen, poolMaxIdle, poolConnMaxLife))
 	case "postgres":
 		dsn, dsnErr := buildPostgresDSN(cfg)
 		if dsnErr != nil {
 			return dsnErr
 		}
-		dialector = postgres.Open(dsn)
+		db, err = postgresdrv.Open(dsn,
+			gormx.WithGormOptions(gormConfig),
+			gormx.WithConnectionPool(poolMaxOpen, poolMaxIdle, poolConnMaxLife))
 	case "sqlite":
-		dialector = sqlite.Open(cfg.DBName)
+		db, err = gorm.Open(sqlite.Open(cfg.DBName), gormConfig)
 	default:
 		return fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
-
-	DB, err = gorm.Open(dialector, gormConfig)
 	if err != nil {
 		return fmt.Errorf("failed to connect database: %w", err)
 	}
-
-	if cfg.Driver != "sqlite" {
-		sqlDB, err := DB.DB()
-		if err != nil {
-			return fmt.Errorf("failed to get sql.DB: %w", err)
-		}
-
-		sqlDB.SetMaxIdleConns(10)
-		sqlDB.SetMaxOpenConns(100)
-		sqlDB.SetConnMaxLifetime(time.Hour)
-	}
+	DB = db
 
 	// 自动迁移数据库表（core#264）：真正读取 cfg.AutoMigrate（viper 默认 true，
 	// deployment.mode=public 或显式配置 database.auto_migrate=false 时跳过）；

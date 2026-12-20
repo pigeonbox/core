@@ -119,7 +119,7 @@ func TestTotp_SetupEnable_AndLoginGate(t *testing.T) {
 	assert.True(t, svc.TotpEnabled(ctx, u.ID))
 
 	// ④ 已开启后，不带码登录 ⇒ 40012（流程信号，不是密码错）
-	_, _, err = svc.Login(ctx, "alice", "passw0rd!")
+	_, _, err = svc.LoginWithTOTP(ctx, "alice", "passw0rd!", LoginContext{})
 	var need *TotpRequiredError
 	require.ErrorAs(t, err, &need, "开启二验后缺码必须是 40012")
 	assert.Equal(t, "该账号已开启二次验证，请提供验证码", err.Error())
@@ -160,7 +160,7 @@ func TestTotp_SetupEnable_AndLoginGate(t *testing.T) {
 	assert.False(t, svc.TotpEnabled(ctx, u.ID))
 
 	// 关闭后不再要求验证码
-	_, _, err = svc.Login(ctx, "alice", "passw0rd!")
+	_, _, err = svc.LoginWithTOTP(ctx, "alice", "passw0rd!", LoginContext{})
 	require.NoError(t, err)
 }
 
@@ -266,7 +266,7 @@ func TestPasswordReset_OnceOnly_And_ForgetAlwaysSucceeds(t *testing.T) {
 	token := extractResetToken(t, lastBdy)
 
 	// ④ 先为「改密会踢会话」造一条在飞的会话（改密前必须存在，否则这条断言恒真）
-	_, _, err := svc.Login(ctx, "dave", "passw0rd!")
+	_, _, err := svc.LoginWithTOTP(ctx, "dave", "passw0rd!", LoginContext{})
 	require.NoError(t, err)
 	items, err := svc.ListSessions(ctx, u.ID, "")
 	require.NoError(t, err)
@@ -277,9 +277,9 @@ func TestPasswordReset_OnceOnly_And_ForgetAlwaysSucceeds(t *testing.T) {
 	items, err = svc.ListSessions(ctx, u.ID, "")
 	require.NoError(t, err)
 	assert.Empty(t, items, "改密必须撤销全部会话")
-	_, _, err = svc.Login(ctx, "dave", "newpassw0rd!")
+	_, _, err = svc.LoginWithTOTP(ctx, "dave", "newpassw0rd!", LoginContext{})
 	require.NoError(t, err, "新口令必须能登录")
-	_, _, err = svc.Login(ctx, "dave", "passw0rd!")
+	_, _, err = svc.LoginWithTOTP(ctx, "dave", "passw0rd!", LoginContext{})
 	require.Error(t, err, "旧口令必须失效")
 
 	// ⑥ 同一个 token 不能再用（一次性）

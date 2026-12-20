@@ -323,14 +323,6 @@ func (s *Service) List(ctx context.Context, page, pageSize int) ([]*model.UserRe
 	return resps, total, nil
 }
 
-// Login 用户登录（不带二验码的兼容入口）。
-//
-// 二验开启的账号走这里会得到 TotpRequiredError（40012）——调用方需要
-// 显式转向 LoginWithTOTP 把码一起带上。
-func (s *Service) Login(ctx context.Context, username, password string) (*model.UserResp, string, error) {
-	return s.LoginWithTOTP(ctx, username, password, LoginContext{})
-}
-
 // LoginByEmail 通过邮箱登录（口令 + 可选的二验码，语义与 LoginWithTOTP 一致）。
 func (s *Service) LoginByEmail(ctx context.Context, email, password string) (*model.UserResp, string, error) {
 	user, err := s.repo.GetByEmail(ctx, email)

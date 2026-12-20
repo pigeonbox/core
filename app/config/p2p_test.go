@@ -163,41 +163,6 @@ func TestUpdateConfigP2PSubsectionPreserve(t *testing.T) {
 	require.Equal(t, "http://p2p:12346", got.P2P.Federation.RegistryURL)
 }
 
-// TestDetectStaleP2PDirect 陈旧 p2p.direct 段检出（Wave B' 迁移语义）：
-// 段存在即检出并带出具体键名与 registry_url 值；无 direct 段 = 未检出。
-//
-// 为什么要检出：direct 段已从 SystemConfig 删除，json 解码**静默忽略**未知键
-// —— 只配了 p2p.direct.registry_url 的存量用户会静默失去在线名录（注册中心
-// 真相源只剩 p2p.federation.registry_url）。
-func TestDetectStaleP2PDirect(t *testing.T) {
-	// 1) 无 direct 段 → 不检出
-	_, ok := detectStaleP2PDirect(`{"p2p":{"federation":{"enabled":true}}}`)
-	require.False(t, ok, "无 p2p.direct 段不应检出")
-
-	// 2) 无 p2p 段 → 不检出
-	_, ok = detectStaleP2PDirect(`{"base":{"name":"x"}}`)
-	require.False(t, ok, "无 p2p 段不应检出")
-
-	// 3) direct 段存在（尤其 registry_url 非空）→ 检出，键名与值齐
-	stale, ok := detectStaleP2PDirect(
-		`{"p2p":{"direct":{"enabled":true,"registry_url":"http://p2p:56788","send_roots":["/data"]}}}`)
-	require.True(t, ok, "存量 direct 段必须被检出")
-	require.Equal(t, "http://p2p:56788", stale.RegistryURL)
-	require.Equal(t, []string{"enabled", "registry_url", "send_roots"}, stale.Keys)
-	require.Equal(t,
-		[]string{"p2p.direct.enabled", "p2p.direct.registry_url", "p2p.direct.send_roots"},
-		stale.qualifiedKeys())
-
-	// 4) 非法 JSON → 不检出（不炸）
-	_, ok = detectStaleP2PDirect(`not-json`)
-	require.False(t, ok)
-
-	// 5) 段存在但 registry_url 为空串 → 仍检出（键名在，值为空）
-	stale, ok = detectStaleP2PDirect(`{"p2p":{"direct":{"registry_url":""}}}`)
-	require.True(t, ok)
-	require.Equal(t, "", stale.RegistryURL)
-}
-
 // TestValidateSystemConfigDeliveryPeers 可投递对端的写库前校验
 // （联邦前台化，2026-11-01）。
 //

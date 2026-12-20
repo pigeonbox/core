@@ -7,9 +7,6 @@ package bootstrap
 //	h, err := bootstrap.BootstrapWithOptions(configPath,
 //	    bootstrap.WithStaticDir("/opt/pb/ui"),
 //	)
-//
-// 兼容性:Bootstrap(configPath) 等价于无选项的 BootstrapWithOptions,
-// 既有调用方(server、fnos)不受影响。
 type Option func(*Options)
 
 // Options 控制 Bootstrap 的行为。零值字段取默认。
