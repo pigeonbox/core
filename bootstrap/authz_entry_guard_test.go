@@ -150,12 +150,11 @@ var authzScanDirs = []string{"app", "bootstrap", "gen", "transport", "pkg", "rep
 // 豁免只给「不是授权判定」的比较（入参值域/统计口径/状态回写/执行点内部
 // 空属主分支），不给裸判定开后门。
 var authzInlineExemptions = map[string]string{
-	"gen/handler/admin/admin_manage.go":     "请求体 role 字段值域校验（admin/user 枚举），非调用方角色判定；路由已在 AdminMiddleware 后",
-	"app/admin/files.go":                    "统计聚合去重（*f.UserID == 0 判无主行），非归属判定",
-	"app/chunk/service.go":                  "会话接管**已验证归属之后**的 owner_ip 回写（状态管理），非授权门",
-	"repo/db/dao/filecode_admin.go":         `管理面筛选参数构造（q.OwnerIP != ""），查询过滤非判定`,
-	"app/chunk/token.go":                    `执行点自身的空属主分支（OwnerIP == "" 老数据 fail-closed），匹配判定已走 authz.OwnedByIP/OwnedByUser`,
-	"transport/http/handler/share_multi.go": `历史会话无属主放行分支（meta.OwnerIP == ""），匹配判定已走 authz.OwnedByUser/OwnedByIP`,
+	"gen/handler/admin/admin_manage.go": "请求体 role 字段值域校验（admin/user 枚举），非调用方角色判定；路由已在 AdminMiddleware 后",
+	"app/admin/files.go":                "统计聚合去重（*f.UserID == 0 判无主行），非归属判定",
+	"app/chunk/service.go":              "会话接管**已验证归属之后**的 owner_ip 回写（状态管理），非授权门",
+	"repo/db/dao/filecode_admin.go":     `管理面筛选参数构造（q.OwnerIP != ""），查询过滤非判定`,
+	"app/chunk/token.go":                `执行点自身的空属主分支（OwnerIP == "" 老数据 fail-closed），匹配判定已走 authz.OwnedByIP/OwnedByUser`,
 }
 
 // ===== 推导层 =====

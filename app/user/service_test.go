@@ -113,7 +113,7 @@ func TestLogin_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, token, err := svc.Login(context.Background(), "dave", "secret123")
+	resp, token, err := svc.LoginWithTOTP(context.Background(), "dave", "secret123", LoginContext{})
 	require.NoError(t, err)
 	assert.Equal(t, "dave", resp.Username)
 	assert.NotEmpty(t, token, "应返回 JWT token")
@@ -132,7 +132,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, _, err = svc.Login(context.Background(), "eve", "wrong")
+	_, _, err = svc.LoginWithTOTP(context.Background(), "eve", "wrong", LoginContext{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "密码错误")
 }
@@ -140,7 +140,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 // 测试：登录不存在的用户
 func TestLogin_UserNotFound(t *testing.T) {
 	svc := newTestService(t)
-	_, _, err := svc.Login(context.Background(), "ghost", "whatever")
+	_, _, err := svc.LoginWithTOTP(context.Background(), "ghost", "whatever", LoginContext{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "密码错误") // 不泄露用户是否存在
 }

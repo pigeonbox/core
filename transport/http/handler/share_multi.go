@@ -673,9 +673,6 @@ func bindChunkEntry(ctx context.Context, c *app.RequestContext, chunkSvc *chunk.
 //  2. 会话记录的 ObjectKey 与提交的 key **逐字一致**——挡住「拿自己的合法
 //     会话 ID + 换成他人 key」的拼接；
 //  3. 属主一致：登录用户比对 user_id；匿名比对 owner_ip。
-//
-// 兼容：2026-11-06 之前建的会话不落身份（UserID/OwnerIP 皆空）⇒ 无属主可判，
-// 放行。窗口受 presign 会话 TTL 硬约束（默认 1h）。
 func multiObjectKeyOwnedByCaller(ctx context.Context, c *app.RequestContext, objectKey string) bool {
 	uploadID := presignUploadIDFromObjectKey(objectKey)
 	if uploadID == "" {
@@ -687,9 +684,6 @@ func multiObjectKeyOwnedByCaller(ctx context.Context, c *app.RequestContext, obj
 	}
 	if meta.ObjectKey != objectKey {
 		return false
-	}
-	if meta.UserID == 0 && meta.OwnerIP == "" {
-		return true // 历史会话：无属主记录可判
 	}
 	var callerUserID *uint
 	if uid, ok := middleware.UserIDFromContext(ctx); ok {
