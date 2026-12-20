@@ -2,7 +2,10 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +36,24 @@ var (
 	// 一步还原。静态落库另走存储加密，两套原语不互相冒充。
 	jwtSecret = secretx.NewSecureString("PigeonBox2025SecretKey")
 )
+
+// tokenIDCounter 是 crypto/rand 不可用时的兜底唯一序号（见 newTokenID）。
+var tokenIDCounter atomic.Uint64
+
+// newTokenID 为每枚 JWT 生成唯一 jti（core 同秒刷新缺陷修复，2026-12-20）。
+//
+// 为什么必须唯一：令牌签名载荷此前只有 user/role/sid/iat/exp —— 同一秒内签发的
+// 两枚令牌（登录后立刻刷新 / 两次连续刷新）逐字节相同。RefreshToken 会先把旧
+// token 加入黑名单再返回新 token；同串 ⇒ 新 token 立刻命中黑名单，接口回 200
+// 但令牌一出厂就 401 "Token has been revoked"。加唯一 jti 后同秒刷新必然换出新串。
+func newTokenID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	// crypto/rand 失败极罕见；用时间戳 + 递增序号兜底，仍保证每次不同。
+	return fmt.Sprintf("fallback-%d-%d", time.Now().UnixNano(), tokenIDCounter.Add(1))
+}
 
 // getSecret 取当前密钥的**独立副本**（并发安全由 SecureBytes 内部锁保证）。
 //
@@ -130,6 +151,7 @@ func GenerateTokenWithSession(userID uint, username, role, sessionID string) (st
 		SessionID: sessionID,
 		Epoch:     currentEpoch(userID),
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        newTokenID(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(SessionExpiry())),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Issuer:    "PigeonBox",
@@ -154,6 +176,7 @@ func GeneratePendingMFAToken(userID uint, username, role string) (string, error)
 		Epoch:      currentEpoch(userID),
 		MFAPending: true,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        newTokenID(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(SessionExpiry())),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Issuer:    "PigeonBox",

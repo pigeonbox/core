@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
@@ -277,9 +278,27 @@ func AdminListUsers(ctx context.Context, c *app.RequestContext) {
 	// （原写法：page ≤ 0 ⇒ 1、pageSize ≤ 0 ⇒ 20，无上限）。
 	page, pageSize = paging.GenAdminListPolicy.Normalize(page, pageSize)
 
-	users, total, err := getAdminService().GetUsers(ctx, page, pageSize)
-	if err != nil {
-		resp.NewInternalError(c, errcode.CodeInternal, "查询用户列表", err)
+	// keyword 契约（AdminListUsersReq.keyword）此前被静默忽略：恒走无筛选
+	// GetUsers ⇒ 带 keyword 查询返回全量用户（管理台/脚本按名字查用户会拿到
+	// 整页无关用户）。有关键词时走与 /admin/users/filter 同一筛选实现。
+	var users []*model.UserResp
+	var total int64
+	var err2 error
+	kw := ""
+	if req.Keyword != nil {
+		kw = strings.TrimSpace(*req.Keyword)
+	}
+	if kw != "" {
+		users, total, err2 = getAdminService().ListUsersFiltered(ctx, adminsvc.UserListFilter{
+			Keyword:  kw,
+			Page:     page,
+			PageSize: pageSize,
+		})
+	} else {
+		users, total, err2 = getAdminService().GetUsers(ctx, page, pageSize)
+	}
+	if err2 != nil {
+		resp.NewInternalError(c, errcode.CodeInternal, "查询用户列表", err2)
 		return
 	}
 	out := &admin.AdminListUsersResp{Code: 0, Message: "success"}

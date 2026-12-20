@@ -117,6 +117,7 @@ var mwContract = map[string][]string{
 	"notify._apiMw":                      {"UserOrAPIKey"},
 	"p2p._adminMw":                       {"AdminOrAdminKey"},
 	"presign._presignMw":                 {"OptionalIdentity"},
+	"share_anonymous._generatecodeMw":    {"OptionalIdentity"},
 	"publicapi._multisharebindMw":        {"OptionalIdentity"},
 	"publicapi._multisharedirectMw":      {"OptionalIdentity"},
 	"publicapi._usersharesimportlocalMw": {"UserOrAPIKey"},
@@ -198,7 +199,7 @@ var publicRoutes = map[string]string{
 	"POST /api/v1/request/:token/upload": "访客投递",
 
 	// —— 匿名取件 ——
-	"POST /anonymous/generate":      "匿名取件码生成",
+	"POST /anonymous/generate":      "匿名取件码生成（可选身份：登录用户预铸占位记归属）",
 	"POST /anonymous/retrieve":      "匿名取件凭证（只发凭证不扣次）",
 	"GET /anonymous/search/:code":   "匿名取件搜索",
 	"GET /anonymous/download/:code": "匿名取件下载",
