@@ -2,8 +2,6 @@ package storage
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/pigeonbox/core/storage/opendal"
 
+	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/ptrx"
 )
 
@@ -192,13 +191,12 @@ func (s *StorageService) SaveFile(ctx context.Context, file *multipart.FileHeade
 	}
 	defer func() { _ = src.Close() }()
 
-	hasher := sha256.New()
-	tee := io.TeeReader(src, hasher)
+	hasher := encoding.NewHashingSHA256Reader(src)
 	var written int64
 
 	if op != nil {
 		// 远端：multipart header 自带大小，PutObject 类接口按 size 流式上传
-		if err := op.WriteStream(ctx, savePath, tee, file.Size); err != nil {
+		if err := op.WriteStream(ctx, savePath, hasher, file.Size); err != nil {
 			return nil, fmt.Errorf("保存文件失败: %w", err)
 		}
 		written = file.Size
@@ -216,7 +214,7 @@ func (s *StorageService) SaveFile(ctx context.Context, file *multipart.FileHeade
 			return nil, fmt.Errorf("创建目标文件失败: %w", err)
 		}
 		defer func() { _ = dst.Close() }()
-		written, err = io.Copy(dst, tee)
+		written, err = io.Copy(dst, hasher)
 		if err != nil {
 			return nil, fmt.Errorf("保存文件失败: %w", err)
 		}
@@ -227,7 +225,7 @@ func (s *StorageService) SaveFile(ctx context.Context, file *multipart.FileHeade
 		Message:   "文件保存成功",
 		FilePath:  savePath,
 		FileSize:  written,
-		FileHash:  hex.EncodeToString(hasher.Sum(nil)),
+		FileHash:  hasher.Sum(),
 		Timestamp: startTime,
 	}, nil
 }

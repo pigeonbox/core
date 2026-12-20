@@ -3,6 +3,8 @@ package security
 import (
 	"fmt"
 	"strings"
+
+	"github.com/oekit/pkg/pathx"
 )
 
 // ContentDispositionAttachment 构造下载 Content-Disposition（RFC 6266 + 5987）：
@@ -12,15 +14,16 @@ import (
 //     纯 ASCII 兜底名——老客户端（Android 9 下载器等）不认 filename*，遇到裸
 //     UTF-8 字节会把整个头丢弃变成 download.bin，兜底名至少保住扩展名与可辨识度。
 //
-// pct-encoded 按 RFC 5987 attr-char 白名单逐字节编码（PathEscape 会放行
-// `;`/`,` 等非 attr-char，ext-value 里裸分号会截断头参数，故不复用它）。
+// pct-encoded 收编 oekit/pkg/pathx.RFC5987Encode（按 RFC 5987 attr-char 白名单
+// 逐字节编码；PathEscape 会放行 `;`/`,` 等非 attr-char，ext-value 里裸分号会截断头参数）。
+// ASCII 兜底名保留本仓扩展名/可读主干策略（上游 ContentDisposition 遇非 ASCII 整体回退 download）。
 func ContentDispositionAttachment(name string) string {
 	safe := sanitizeDispositionName(name)
 	if isASCIIPrintable(safe) {
 		return fmt.Sprintf(`attachment; filename="%s"`, safe)
 	}
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
-		asciiFallbackName(safe), rfc5987Encode(safe))
+		asciiFallbackName(safe), pathx.RFC5987Encode(safe))
 }
 
 // sanitizeDispositionName 去掉引号/反斜杠/控制字符（含 CR/LF，防头注入）。
@@ -66,25 +69,4 @@ func asciiFallbackName(name string) string {
 		fallback = "download"
 	}
 	return fallback + ext
-}
-
-// isRFC5987AttrChar RFC 5987 attr-char = ALPHA / DIGIT / !#$&+-.^_`|~
-func isRFC5987AttrChar(c byte) bool {
-	switch {
-	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		return true
-	}
-	return strings.IndexByte("!#$&+-.^_`|~", c) >= 0
-}
-
-func rfc5987Encode(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; isRFC5987AttrChar(c) {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
 }

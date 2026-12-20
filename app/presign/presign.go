@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/oekit/authx/uidgen"
+	"github.com/oekit/pkg/encoding"
+	"github.com/oekit/redisx"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
@@ -560,7 +562,7 @@ func (s *Service) Complete(ctx context.Context, uploadID, token, ownerIP string)
 
 	// 1. 读 meta
 	metaJSON, err := s.rdb.Get(ctx, fmt.Sprintf(keyUploadMeta, uploadID)).Result()
-	if errors.Is(err, redis.Nil) {
+	if redisx.IsNil(err) {
 		return nil, ErrUploadNotFound
 	}
 	if err != nil {
@@ -873,7 +875,7 @@ func (s *Service) createShareRecord(ctx context.Context, meta *InitMeta, ownerIP
 // Abort 取消
 func (s *Service) Abort(ctx context.Context, uploadID, token string) error {
 	metaJSON, err := s.rdb.Get(ctx, fmt.Sprintf(keyUploadMeta, uploadID)).Result()
-	if errors.Is(err, redis.Nil) {
+	if redisx.IsNil(err) {
 		return ErrUploadNotFound
 	}
 	if err != nil {
@@ -898,7 +900,7 @@ func (s *Service) Abort(ctx context.Context, uploadID, token string) error {
 // GetMeta 查询（管理后台用）
 func (s *Service) GetMeta(ctx context.Context, uploadID string) (*InitMeta, error) {
 	metaJSON, err := s.rdb.Get(ctx, fmt.Sprintf(keyUploadMeta, uploadID)).Result()
-	if errors.Is(err, redis.Nil) {
+	if redisx.IsNil(err) {
 		return nil, ErrUploadNotFound
 	}
 	if err != nil {
@@ -955,18 +957,17 @@ func (s *Service) UploadDirect(ctx context.Context, uploadID, token string, body
 	// 3.7 账本 pending → uploading（core#172 第三片）：写入即将开始。best-effort。
 	s.blobAdvance(ctx, meta.ObjectKey, model.BlobUploading)
 	// 4. 流式写入 + 内容哈希：超出申报大小立即截断报错（防多传绕过大小校验）
-	hasher := sha256.New()
 	limited := io.LimitReader(body, meta.FileSize+1)
-	tee := io.TeeReader(limited, hasher)
+	hasher := encoding.NewHashingSHA256Reader(limited)
 
 	var written int64
 	if ss, ok := s.storage.(streamWriter); ok {
-		if written, err = ss.SaveStream(ctx, meta.ObjectKey, tee, meta.FileSize); err != nil {
+		if written, err = ss.SaveStream(ctx, meta.ObjectKey, hasher, meta.FileSize); err != nil {
 			return fmt.Errorf("write file failed: %w", err)
 		}
 	} else if s.storage != nil {
 		// 其他 StorageInterface 实现（无流式能力）：退化为缓冲写
-		data, rerr := io.ReadAll(tee)
+		data, rerr := io.ReadAll(hasher)
 		if rerr != nil {
 			return fmt.Errorf("read body failed: %w", rerr)
 		}
@@ -990,7 +991,7 @@ func (s *Service) UploadDirect(ctx context.Context, uploadID, token string, body
 		if ferr != nil {
 			return fmt.Errorf("write file failed: %w", ferr)
 		}
-		written, err = io.Copy(f, tee)
+		written, err = io.Copy(f, hasher)
 		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("write file failed: %w", err)
@@ -1014,7 +1015,7 @@ func (s *Service) UploadDirect(ctx context.Context, uploadID, token string, body
 	//    `remaining = time.Until(ExpireAt)` 且仅在 remaining>0 时回写——慢速
 	//    上传传完时 ExpireAt 早已过去 ⇒ **回写被整个跳过** ⇒ Transferred/
 	//    FileHash 全丢、会话无从证明"数据已传完"（2026-11-03 真机 2.5GB 实录）。
-	meta.FileHash = hex.EncodeToString(hasher.Sum(nil))
+	meta.FileHash = hasher.Sum()
 	meta.Transferred = true
 	if updated, merr := json.Marshal(meta); merr == nil {
 		s.rdb.Set(ctx, fmt.Sprintf(keyUploadMeta, uploadID), updated, completeGrace)

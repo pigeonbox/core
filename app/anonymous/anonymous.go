@@ -22,6 +22,7 @@ import (
 
 	"github.com/oekit/authx/uidgen"
 	"github.com/oekit/concurrency/singleflight"
+	"github.com/oekit/redisx"
 	"github.com/pigeonbox/contracts/errcode"
 	"github.com/pigeonbox/core/conf"
 	pkgerrors "github.com/pigeonbox/core/pkg/errors"
@@ -201,7 +202,7 @@ func (s *Service) GenerateCode(ctx context.Context, meta CodeMeta, expireAt time
 		key := fmt.Sprintf(keyPickupCodeMapping, code)
 		_, err = s.rdb.SetArgs(ctx, key, meta.ShareCode, redis.SetArgs{TTL: ttl, Mode: "NX"}).Result()
 		if err != nil {
-			if errors.Is(err, redis.Nil) {
+			if redisx.IsNil(err) {
 				// KV 撞码（键已存在 ⇒ 残留脏数据/陈旧映射）：回滚 DB 取件码并换码重试，
 				// 防"DB 已落但 KV 指向他处"的错位映射
 				_ = s.fileCodeRepo.ClearPickupCode(ctx, code)
@@ -247,7 +248,7 @@ func (s *Service) lookupShareCode(ctx context.Context, code string) (string, err
 	// 继续走 DB 回源。
 	// 此前此处对非 redis.Nil 错误直接 return ⇒ Redis 一抖，整个匿名取件面不可用
 	// （取件/预查/占位解析全挂），尽管 DB 回源路径就在旁边。
-	if !errors.Is(err, redis.Nil) {
+	if !redisx.IsNil(err) {
 		logger.CtxWarn(ctx, "redis 映射查询失败，回落 DB 回源（KV 仅为加速缓存）", "code", trimmed, "err", err)
 	}
 	// 负缓存快速路径：近期已确认"映射与 DB 均无此码"
