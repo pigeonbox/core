@@ -121,12 +121,14 @@
     {
       "id": "AB-05",
       "class": "auth_bypass",
-      "title": "刷新令牌：已吊销的令牌不可续签，续签继承原会话标识",
-      "verdict": "吊销后的旧令牌刷新被拒（ErrTokenRevoked）；续签继承 sid，防「刷新一次洗掉会话归属」",
+      "title": "刷新令牌：已吊销的令牌不可续签，续签继承原会话标识；同秒重签必换唯一新令牌",
+      "verdict": "吊销后的旧令牌刷新被拒（ErrTokenRevoked）；续签继承 sid；JWT 携带唯一 jti，同秒刷新换出与旧串不同的新令牌且不被旧串黑名单命中",
       "tests": [
         "pkg/auth/jwt_test.go::TestRefreshToken_Blacklist",
         "pkg/auth/jwt_test.go::TestRefreshToken_InheritsSessionID",
-        "pkg/auth/jwt_test.go::TestRefreshToken_Invalid"
+        "pkg/auth/jwt_test.go::TestRefreshToken_Invalid",
+        "pkg/auth/jwt_test.go::TestRefreshToken_SameSecond",
+        "pkg/auth/jwt_test.go::TestGenerateToken_UniqueJTI"
       ]
     },
     {

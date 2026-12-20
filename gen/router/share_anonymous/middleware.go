@@ -4,6 +4,8 @@ package share_anonymous
 
 import (
 	"github.com/cloudwego/hertz/pkg/app"
+
+	"github.com/pigeonbox/core/pkg/middleware"
 )
 
 func rootMw() []app.HandlerFunc {
@@ -16,9 +18,10 @@ func _anonymousMw() []app.HandlerFunc {
 	return nil
 }
 
+// _generatecodeMw 可选身份（JWT 或 API Key）：登录用户经「先出码」预铸的
+// 占位分享必须归属到本人（否则 presign 绑定后的分享恒为匿名，「我的分享」为空）。
 func _generatecodeMw() []app.HandlerFunc {
-	// your code...
-	return nil
+	return middleware.OptionalIdentity()
 }
 
 func _retrieveMw() []app.HandlerFunc {

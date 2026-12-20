@@ -74,3 +74,41 @@ func TestRefreshToken_Invalid(t *testing.T) {
 	_, err := RefreshToken(context.Background(), "not.a.jwt")
 	require.Error(t, err)
 }
+
+// TestGenerateToken_UniqueJTI 同秒内签发的两枚令牌必须不同（唯一 jti）。
+// 此前 claims 只有 user/role/sid/iat/exp（秒级），同秒签发逐字节相同。
+func TestGenerateToken_UniqueJTI(t *testing.T) {
+	SetJWTSecret("test-secret-unique-jti")
+	t.Cleanup(func() { SetJWTSecret("") })
+
+	t1, err := GenerateTokenWithSession(8801, "jti-user", "user", "sid-jti")
+	require.NoError(t, err)
+	t2, err := GenerateTokenWithSession(8801, "jti-user", "user", "sid-jti")
+	require.NoError(t, err)
+	assert.NotEqual(t, t1, t2, "同秒同用户签发也必须是不同的令牌串")
+	c1, err := ParseToken(t1)
+	require.NoError(t, err)
+	c2, err := ParseToken(t2)
+	require.NoError(t, err)
+	assert.NotEmpty(t, c1.ID, "令牌必须携带唯一 jti")
+	assert.NotEqual(t, c1.ID, c2.ID, "两枚令牌的 jti 必须不同")
+}
+
+// TestRefreshToken_SameSecond 同秒刷新换出的新令牌必须立即可用。
+// 缺陷：同秒重签二进制完全相同 ⇒ RefreshToken 把旧串拉黑等同拉黑新串 ⇒
+// 接口回 200 但新令牌立刻 401 "Token has been revoked"。
+func TestRefreshToken_SameSecond(t *testing.T) {
+	SetJWTSecret("test-secret-same-second-refresh")
+	t.Cleanup(func() { SetJWTSecret("") })
+
+	ctx := context.Background()
+	old, err := GenerateTokenWithSession(8802, "same-second", "user", "sid-same-second")
+	require.NoError(t, err)
+	newTok, err := RefreshToken(ctx, old)
+	require.NoError(t, err)
+	assert.NotEqual(t, old, newTok, "同秒刷新也必须换出新串")
+	assert.True(t, IsTokenRevoked(ctx, old), "旧令牌应已进黑名单")
+	assert.False(t, IsTokenRevoked(ctx, newTok), "新令牌不得命中黑名单")
+	_, err = ParseToken(newTok)
+	require.NoError(t, err, "新令牌必须可解析可用")
+}

@@ -81,12 +81,19 @@ func anonymousPageURL(ctx context.Context, code string) string {
 // GenerateCode 上传文件时生成 6 位取件码（端到端：建 file_codes + 取件码映射）。
 // @router /anonymous/generate [POST]
 func GenerateCode(ctx context.Context, c *app.RequestContext) {
-	// 上传闸门：匿名总开关 + 登录要求（匿名取件码通道，服务端 enforce）
-	if err := gate.CheckUploadAllowed(nil); err != nil {
+	// 可选身份（login 用户经前端「先出码」预铸占位时须记归属；匿名保持 nil）
+	var gateUserID *uint
+	if uid, exists := c.Get("user_id"); exists {
+		if uidUint, ok := uid.(uint); ok {
+			gateUserID = &uidUint
+		}
+	}
+	// 上传闸门：匿名总开关 + 登录要求（登录用户与 presign/chunk 同口径放行）
+	if err := gate.CheckUploadAllowed(gateUserID); err != nil {
 		resp.NewTypedError(c, err)
 		return
 	}
-	if err := gate.CheckUploadLogin(nil); err != nil {
+	if err := gate.CheckUploadLogin(gateUserID); err != nil {
 		resp.NewTypedError(c, err)
 		return
 	}
@@ -113,10 +120,12 @@ func GenerateCode(ctx context.Context, c *app.RequestContext) {
 		resp.NewErrorWithMessage(c, errcode.CodeInvalidParam, "该文件类型禁止上传")
 		return
 	}
-	// 匿名 per-IP 日配额
-	if err := gate.CheckAnonymousQuota(ctx, middleware.ClientIP(c), req.FileSize); err != nil {
-		resp.NewTypedError(c, err)
-		return
+	// 匿名 per-IP 日配额（登录用户的占位不计匿名配额，与 presign Init 同口径）
+	if gateUserID == nil {
+		if err := gate.CheckAnonymousQuota(ctx, middleware.ClientIP(c), req.FileSize); err != nil {
+			resp.NewTypedError(c, err)
+			return
+		}
 	}
 	safeName := utils.SanitizeFileName(req.FileName)
 	// 过期时间：从请求读，默认 24h；expire_style=forever ⇒ **显式永不过期**
@@ -176,6 +185,7 @@ func GenerateCode(ctx context.Context, c *app.RequestContext) {
 		ExpireAt:       expireAt, // nil = 永久（DB expired_at NULL）
 		MaxPickupCount: maxCount,
 		Password:       password,
+		UserID:         gateUserID,
 	})
 	if err != nil {
 		resp.NewErrorWithMessage(c, errcode.CodeInternal, sanitizeInternalMsg(err))

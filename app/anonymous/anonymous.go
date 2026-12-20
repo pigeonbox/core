@@ -484,6 +484,7 @@ type AnonymousShareParams struct {
 	ExpireAt       *time.Time // nil=永久（DB expired_at NULL，不写 KV 映射）；非空决定 DB 过期时间 + KV TTL
 	MaxPickupCount int        // -1=无限, 0=默认无限, >0=限制
 	Password       string     // 空=无密码
+	UserID         *uint      // 可选属主（登录用户经「先出码」预铸占位时携带）
 }
 
 // CreateAnonymousShare 端到端：建 file_codes 记录 + 生成取件码。
@@ -514,6 +515,10 @@ func (s *Service) CreateAnonymousShare(ctx context.Context, p AnonymousSharePara
 		return "", err
 	}
 
+	uploadType := "anonymous"
+	if p.UserID != nil {
+		uploadType = "authenticated"
+	}
 	fc := &model.FileCode{
 		Code:         randomShareCode(),
 		FilePath:     p.FilePath,
@@ -523,7 +528,8 @@ func (s *Service) CreateAnonymousShare(ctx context.Context, p AnonymousSharePara
 		ExpiredCount: maxCount,
 		RequireAuth:  p.Password != "",
 		PasswordHash: hash,
-		UploadType:   "anonymous",
+		UserID:       p.UserID,
+		UploadType:   uploadType,
 	}
 	if err := s.fileCodeRepo.Create(ctx, fc); err != nil {
 		return "", err

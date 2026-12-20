@@ -952,7 +952,7 @@
    "handler": "GenerateCode",
    "method": "POST",
    "path": "/generate",
-   "auth": "anonymous",
+   "auth": "optional",
    "bucket": "public-default",
    "ownership": "any"
   },
