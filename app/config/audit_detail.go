@@ -18,6 +18,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/oekit/pkg/slicex"
+
 	"github.com/pigeonbox/core/repo/db/model"
 )
 
@@ -72,8 +74,8 @@ func configAuditTarget(ctx context.Context) string {
 // configChangeKeys 从字段级提交体抽取排序后的叶子键路径（不含值）。
 func configChangeKeys(incoming map[string]json.RawMessage) []string {
 	out := make([]string, 0, len(incoming))
-	for k, v := range incoming {
-		collectJSONKeyPaths(k, v, &out)
+	for _, k := range slicex.SortedKeys(incoming) {
+		collectJSONKeyPaths(k, incoming[k], &out)
 	}
 	sort.Strings(out)
 	// 去重（理论上不会重复，防御重复键解析的边角）
